@@ -32,7 +32,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
     const error = new Error(err.error ?? `Request failed: ${res.status}`);
-    Object.assign(error, { status: res.status });
+    Object.assign(error, { status: res.status, code: typeof err.code === "string" ? err.code : undefined });
     throw error;
   }
   return res.json();
@@ -103,6 +103,8 @@ export const adminApi = {
       firstName: string; lastName: string;
       dob?: string; grade?: string; isNewStudent?: boolean;
       curriculumYear?: string; memberId?: number;
+      // A new member, created together with the student (instead of memberId).
+      newMember?: { firstName: string; lastName: string; email: string; phone: string; employer?: string };
       primaryMemberRole?: "mother" | "father"; memberContextToken?: string;
       motherName?: string; motherPhone?: string; motherEmail?: string; motherEmployer?: string;
       fatherName?: string; fatherPhone?: string; fatherEmail?: string; fatherEmployer?: string;
@@ -113,7 +115,7 @@ export const adminApi = {
       policyAccepted?: boolean;
       studentCode?: string;
       enrollments: { courseLevelId: number; sectionId?: number | null; enrollDate?: string; amountDue?: string }[];
-    }) => request<{ success: boolean; studentCode: string; studentId: number; isNewMember: boolean; balance: RegistrationBalance | null }>("POST", "/students", data),
+    }) => request<{ success: boolean; studentCode: string; studentId: number; memberId: number; memberCode: string | null; isNewMember: boolean; balance: RegistrationBalance | null }>("POST", "/students", data),
     checkDuplicate: (data: { memberId: number; firstName: string; lastName: string; dob: string }) =>
       request<DuplicateStudentCheck>("POST", "/students/check-duplicate", data),
     paymentBalance: (studentCode: string, memberId: number) =>
@@ -204,7 +206,7 @@ export const adminApi = {
       address: string | null; volunteerParent: boolean | null; volunteerArea: string | null;
     }>>("GET", `/members/${memberId}/students`),
     create: (data: { firstName: string; lastName: string; phone?: string | null; email?: string | null; employer?: string | null; address?: string; isExistingMember?: boolean; policyAgreed?: boolean; membershipYear?: number | null; memberType?: "new" }) =>
-      request<{ id: number; memberCode: string | null; memberContextToken: string; isExistingMember: boolean; firstName: string | null; lastName: string | null; name: string | null; email: string | null; phone: string | null; employer: string | null; address: string | null; createdAt: string }>("POST", "/members", data),
+      request<{ id: number; memberCode: string | null; isExistingMember: boolean; firstName: string | null; lastName: string | null; name: string | null; email: string | null; phone: string | null; employer: string | null; address: string | null; createdAt: string }>("POST", "/members", data),
     fullUpdate: (id: number, data: { firstName: string; lastName: string; email?: string | null; phone?: string | null; isExistingMember?: boolean; policyAgreed?: boolean; membershipYear?: number | null; address?: string | null }) =>
       request("PUT", `/members/${id}`, data),
     patch: (id: number, data: unknown) => request("PATCH", `/members/${id}`, data),

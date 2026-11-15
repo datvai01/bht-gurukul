@@ -12,11 +12,17 @@ import { pgErrorInfo } from "../../lib/pg-error";
 import { configuredFee, extendMembershipThrough } from "../../lib/registration-balance";
 import { isValidMemberNamePart, memberNameParts } from "../../lib/member-name";
 import {
-  createNewMemberContextToken,
   createVerifiedMemberContextToken,
 } from "../../lib/member-context";
 import { isValidMemberEmail, normalizeMemberPhone } from "../../lib/member-phone";
 import { getVerifiedAdmin, isSameOriginRequest } from "../../lib/admin-session";
+import {
+  genericIdentityError,
+  hasIdentityCollision,
+  identityExistsError,
+  insertMember,
+  lockIdentity,
+} from "../../lib/member-identity";
 import {
   clearPublicMemberAccessCookie,
   getVerifiedPublicIdentity,
@@ -132,48 +138,6 @@ async function reserveOtpAggregateBudget(
   });
 }
 
-async function hasIdentityCollision(executor: any, phone: string, email: string): Promise<boolean> {
-  const result = await executor.execute(sql`
-    SELECT 1 FROM (
-      SELECT 1 FROM members WHERE
-        REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g') = ${phone}
-        OR LOWER(TRIM(COALESCE(email, ''))) = ${email}
-      UNION ALL
-      SELECT 1 FROM students WHERE
-        REGEXP_REPLACE(COALESCE(mother_phone, ''), '[^0-9]', '', 'g') = ${phone}
-        OR REGEXP_REPLACE(COALESCE(father_phone, ''), '[^0-9]', '', 'g') = ${phone}
-        OR LOWER(TRIM(COALESCE(mother_email, ''))) = ${email}
-        OR LOWER(TRIM(COALESCE(father_email, ''))) = ${email}
-      UNION ALL
-      SELECT 1 FROM teachers WHERE
-        REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g') = ${phone}
-        OR LOWER(TRIM(COALESCE(email, ''))) = ${email}
-      UNION ALL
-      SELECT 1 FROM admin_users WHERE
-        REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g') = ${phone}
-        OR LOWER(TRIM(COALESCE(email, ''))) = ${email}
-      UNION ALL
-      SELECT 1 FROM portal_users WHERE
-        REGEXP_REPLACE(COALESCE(phone, ''), '[^0-9]', '', 'g') = ${phone}
-      UNION ALL
-      SELECT 1 FROM contacts WHERE
-        REGEXP_REPLACE(COALESCE(mother_phone, ''), '[^0-9]', '', 'g') = ${phone}
-        OR REGEXP_REPLACE(COALESCE(father_phone, ''), '[^0-9]', '', 'g') = ${phone}
-        OR REGEXP_REPLACE(COALESCE(sender_phone, ''), '[^0-9]', '', 'g') = ${phone}
-        OR LOWER(TRIM(COALESCE(mother_email, ''))) = ${email}
-        OR LOWER(TRIM(COALESCE(father_email, ''))) = ${email}
-        OR LOWER(TRIM(COALESCE(sender_email, ''))) = ${email}
-    ) identity_matches LIMIT 1
-  `);
-  return result.rows.length > 0;
-}
-
-async function lockIdentity(executor: any, phone: string, email: string): Promise<void> {
-  const keys = [phone, email].sort();
-  for (const key of keys) {
-    await executor.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`member-identity:${key}`}))`);
-  }
-}
 async function authorizeMemberMutation(
   req: Request,
   res: Response,
@@ -439,8 +403,6 @@ router.post("/access/verify", (_req, res) => {
   return res.status(410).json({ error: "Use the email verification flow." });
 });
 
-const genericIdentityError = "We could not verify the information provided. Please check your email address and phone number, use the existing-member flow, or contact the temple office.";
-const identityExistsError = "This mobile number or email address already exists in the BHT database, so a new membership cannot be created. Please use Existing Member, provide different contact information, or contact the Temple administrator.";
 const missingExistingMemberError = "We couldn't find a membership associated with this mobile number. Please check the number and try again. If you're a new member, select New Member to continue.";
 
 function maskMemberEmail(email: string): string {
@@ -775,22 +737,20 @@ router.post("/lookup", async (req, res) => {
   }
 });
 
-// POST /api/admin/members — create a new member
+// POST /api/admin/members — create a member from the admin Members screen.
+// Parents never create a member on their own: a new member is created together with the
+// student in POST /api/admin/students, so an abandoned registration leaves nothing behind.
 router.post("/", async (req, res) => {
   try {
     if (!isSameOriginRequest(req)) {
       return res.status(403).json({ error: "A same-origin request is required." });
     }
+    if (!await requireVerifiedAdmin(req, res)) return;
     const { firstName, lastName, name, email, phone, address, employer, isExistingMember, policyAgreed, membershipYear } = req.body as {
       firstName?: string; lastName?: string; name?: string; email?: string; phone?: string;
       address?: string; employer?: string;
       isExistingMember?: boolean; policyAgreed?: boolean; membershipYear?: number;
     };
-    const sessionSecret = process.env.SESSION_SECRET;
-    if (!sessionSecret) {
-      res.status(500).json({ error: "Member context signing is unavailable because server configuration is incomplete." });
-      return;
-    }
     if (address != null && !isCompleteAddress(address)) {
       return res.status(400).json({ error: "A complete address with street, city, 2-letter state and ZIP is required." });
     }
@@ -802,75 +762,40 @@ router.post("/", async (req, res) => {
     if (!normalizedPhone) {
       return res.status(400).json({ error: "Enter a valid 10-digit US phone number (formatting such as parentheses and dashes is allowed)." });
     }
-    const verifiedAdmin = await getVerifiedAdmin(req);
-    if (!verifiedAdmin && getVerifiedPublicPhone(req) !== normalizedPhone) {
-      return res.status(403).json({ error: "Verify the phone number before creating a member." });
-    }
     const normalizedEmail = normalizeMemberEmail(email);
     if (!normalizedEmail) {
       return res.status(400).json({ error: "Enter a valid email address for the member." });
     }
 
-    if (!verifiedAdmin) {
-      const identity = getVerifiedPublicIdentity(req);
-      if (!identity || identity.mode !== "new" || identity.phone !== normalizedPhone || identity.email !== normalizedEmail ||
-          (req.body as { memberType?: unknown }).memberType !== "new") {
-        return res.status(403).json({ error: "Verify this email address and phone number for new-member registration first." });
-      }
-    }
-
-    const created = await db.transaction(async tx => {
+    const member = await db.transaction(async tx => {
       await lockIdentity(tx, normalizedPhone, normalizedEmail);
-      // A member created during student registration (memberType "new", by a parent or an admin)
-      // needs a phone and email that are new to BHT. The admin Members screen checks the phone only.
-      const registrationMember = !verifiedAdmin || (req.body as { memberType?: unknown }).memberType === "new";
-      const [existingPhone] = registrationMember ? [] : await tx.select({ id: membersTable.id })
+      // The Members screen checks the phone only; registration checks phone and email everywhere.
+      const [existingPhone] = await tx.select({ id: membersTable.id })
         .from(membersTable)
         .where(sql`REGEXP_REPLACE(COALESCE(${membersTable.phone}, ''), '[^0-9]', '', 'g') = ${normalizedPhone}`)
         .limit(1);
-      if (registrationMember ? await hasIdentityCollision(tx, normalizedPhone, normalizedEmail) : Boolean(existingPhone)) {
+      if (existingPhone) {
         throw Object.assign(new Error("identity_collision"), { code: "IDENTITY_COLLISION" });
       }
-      const [row] = await tx.insert(membersTable)
-        .values({
-          firstName:        nameParts.firstName,
-          lastName:         nameParts.lastName,
-          name:             nameParts.name,
-          email:            normalizedEmail,
-          phone:            normalizedPhone,
-          address:          address?.trim() || null,
-          employer:          employer?.trim() || null,
-          isExistingMember: verifiedAdmin ? (isExistingMember ?? false) : false,
-          policyAgreed:     policyAgreed ?? false,
-          membershipYear:   membershipYear ?? null,
-          createdAt:        sql`NOW() AT TIME ZONE 'UTC'`,
-        })
-        .returning();
-      return row;
+      return insertMember(tx, {
+        firstName:        nameParts.firstName,
+        lastName:         nameParts.lastName,
+        name:             nameParts.name,
+        email:            normalizedEmail,
+        phone:            normalizedPhone,
+        address:          address?.trim() || null,
+        employer:         employer?.trim() || null,
+        isExistingMember: isExistingMember ?? false,
+        policyAgreed:     policyAgreed ?? false,
+        membershipYear:   membershipYear ?? null,
+      });
     });
 
-    // Generate stable member code: MEM-{year}-{id padded to 4}
-    const year = templeYear(created.createdAt!);
-    const code = `MEM-${year}-${String(created.id).padStart(4, "0")}`;
-
-    const [member] = await db
-      .update(membersTable)
-      .set({ memberCode: code })
-      .where(eq(membersTable.id, created.id))
-      .returning();
-
-    if (!verifiedAdmin) {
-      setPublicMemberAccessCookie(res, normalizedPhone, normalizedEmail, "new", member.id);
-    }
-    res.status(201).json({
-      ...member,
-      memberContextToken: createNewMemberContextToken(member.id, sessionSecret),
-    });
+    res.status(201).json(member);
   } catch (err: unknown) {
     const pg = pgErrorInfo(err);
     if ((err as { code?: string })?.code === "IDENTITY_COLLISION") {
-      // Admins get the specific reason; parents get a generic message that reveals nothing.
-      return res.status(409).json({ error: await getVerifiedAdmin(req) ? identityExistsError : genericIdentityError });
+      return res.status(409).json({ error: identityExistsError });
     }
     if (pg?.code === "23505") {
       return res.status(409).json({ error: genericIdentityError });

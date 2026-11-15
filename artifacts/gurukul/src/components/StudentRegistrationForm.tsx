@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { adminApi, type CurrentRegistrationSummary, type RegistrationBalance } from "@/lib/adminApi";
 import { membershipEndYear, membershipExpiryLabel, membershipStatus, templeYear } from "@/lib/membership";
-import { ensureRegistrationMember, type SavedRegistrationMember } from "@/lib/registration-member";
 import { type PrimaryMemberRole } from "@/lib/primary-member";
 import {
   AddressFields, EMPTY_ADDRESS, formatAddressParts, isCompleteAddress, parseAddress, validateAddressParts,
@@ -19,7 +18,7 @@ import {
 import {
   Loader2, Plus, Trash2, BookOpen, GraduationCap, Users,
   Search, UserCheck, UserPlus, ChevronRight, ShieldCheck,
-  AlertCircle, BadgeDollarSign, RefreshCw, Receipt, CheckCircle2,
+  AlertCircle, BadgeDollarSign, RefreshCw, Receipt, CheckCircle2, Clock,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
@@ -143,6 +142,10 @@ function isMemberNotFoundError(error: unknown): boolean {
 
 function errorStatus(error: unknown): number | undefined {
   return error instanceof Error ? (error as Error & { status?: number }).status : undefined;
+}
+
+function errorCode(error: unknown): string | undefined {
+  return error instanceof Error ? (error as Error & { code?: string }).code : undefined;
 }
 
 // The verified registration session (60 minutes) has expired or was lost.
@@ -493,7 +496,6 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
 
   // Resolved member id (set after lookup or creation)
   const [resolvedMemberId, setResolvedMemberId] = useState<number | null>(null);
-  const [savedNewMember, setSavedNewMember] = useState<SavedRegistrationMember | null>(null);
   const [memberContextToken, setMemberContextToken] = useState<string | null>(null);
   const [primaryMemberRole, setPrimaryMemberRole] = useState<PrimaryMemberRole | null>(null);
 
@@ -632,7 +634,16 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
     ? motherEmployerOther.trim() : motherEmployer;
   const enteredFatherEmployer = fatherEmployer === "Other (please specify)"
     ? fatherEmployerOther.trim() : fatherEmployer;
-  const primaryMember = isExistingMember ? foundMember : savedNewMember;
+  // A new member is not saved until the registration is submitted; its details come from page 1.
+  const newMemberDraft = isExistingMember === false && addressConfirmed ? {
+    id: null as number | null,
+    memberCode: null as string | null,
+    name: `${memberFirstName.trim()} ${memberLastName.trim()}`.trim(),
+    phone: (adminMode ? memberPhone : phoneVerified).replace(/\D/g, ""),
+    email: memberEmail.trim(),
+    employer: effectiveMemberEmployer,
+  } : null;
+  const primaryMember = isExistingMember ? foundMember : newMemberDraft;
   // Parent details are the form fields. The Primary Member's fields are pre-filled from the
   // verified member record (applyPrimaryMember) and remain editable for this registration.
   const registrationMother = { name: motherName, phone: motherPhone, email: motherEmail, employer: enteredMotherEmployer };
@@ -804,6 +815,14 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
       focusFirstFieldError();
       return;
     }
+    if (isExistingMember === false) {
+      // A brand-new member cannot have students on file yet.
+      setMatchedStudentCode(null);
+      setMatchedStudentNotice("");
+      setStudentIsNew(true);
+      setDetailsConfirmed(true);
+      return;
+    }
     const memberId = resolvedMemberId;
     if (!memberId) {
       toast.error("Confirm the member record on the previous screen before continuing.");
@@ -847,7 +866,6 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
     setFoundMember(null);
     setMemberContextToken(null);
     setResolvedMemberId(null);
-    setSavedNewMember(null);
     setLinkedStudents([]);
     setPrefillSource(null);
     setSelectedExistingStudent(null);
@@ -926,17 +944,13 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
     setPublicStep("choice");
   }
 
-  // Session expired: return to email verification with a clear explanation. A new member whose
-  // membership was already saved continues as an existing member.
+  // Session expired: return to email verification with a clear explanation. Nothing has been
+  // saved yet — a new member is created only when the registration is submitted.
   function handleAccessExpired(): boolean {
     if (adminMode) return false;
-    const savedMember = !!savedNewMember;
     changeVerifiedContacts();
-    if (savedMember) setIsExistingMember(true);
     setPhase("member-check");
-    setPhoneVerificationError(savedMember
-      ? "For your security, your verification expired. Your membership was saved — choose Existing BHT Member and verify your email again to continue."
-      : "For your security, your verification expired. Please verify your email again to continue. Student details will need to be re-entered.");
+    setPhoneVerificationError("For your security, your verification expired. Please verify your email again to continue. Student details will need to be re-entered.");
     window.scrollTo({ top: 0, behavior: "smooth" });
     return true;
   }
@@ -1130,7 +1144,6 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
     setAddressConfirmed(false);
     setEditingAddress(false);
     setAddressSaveError("");
-    setSavedNewMember(null);
     setMemberFirstName("");
     setMemberLastName("");
     setMemberEmail("");
@@ -1336,28 +1349,14 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
   const canRenewInAdvance = isExistingMember === true && !!foundMember && memberIsActive && membershipFee !== null &&
     membershipEndYear(new Date(foundMember.createdAt), foundMember.membershipYear) <= currentTempleYear;
   const memberValidated = isExistingMember === true && foundMember?.validationStatus?.trim().toLowerCase() === "validated";
+  // The current year's membership fee was billed (e.g. when the member joined) but is not paid yet.
+  const membershipPaymentPending = isExistingMember === true &&
+    (foundMember?.memFeeStatus === "Pending" || foundMember?.memFeeStatus === "Overdue");
   // Membership fee lines for this registration, by membership year.
   const membershipFeeYears = [
     ...(membershipRenewalOpted && !(isExistingMember === true && foundMember?.memFeeStatus === "Paid") ? [currentTempleYear] : []),
     ...(advanceRenewal && canRenewInAdvance ? [currentTempleYear + 1] : []),
   ];
-
-  async function createRegistrationMember(details: {
-    firstName: string; lastName: string; email: string; phone: string; address: string; employer: string;
-  }) {
-    return adminApi.members.create({
-      firstName: details.firstName,
-      lastName: details.lastName,
-      email: details.email || null,
-      phone: details.phone || null,
-      employer: details.employer || null,
-      address: details.address,
-      isExistingMember: false,
-      policyAgreed: false,
-      membershipYear: templeYear(),
-      memberType: "new" as const,
-    });
-  }
 
   // ── Phase 1 → Phase 2 ──
   async function handleAdvanceToForm() {
@@ -1423,8 +1422,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
         setMembershipError("The annual membership fee has not been configured. Please contact the Temple administration.");
         return;
       }
-      // Creation now happens on Continue, so never create a member for a closed
-      // public registration window where the student cannot be submitted.
+      // Don't let a parent fill in the whole form for a closed public registration window.
       if (!adminMode && registrationOpen !== true) {
         setMemberChoiceError(registrationSettingsError || "Registration is currently closed. Please contact the administration for assistance.");
         focusFirstFieldError();
@@ -1449,8 +1447,10 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
         return;
       }
       // Check if the phone number is already registered as a member
-      if (adminMode && verifiedMemberPhone.trim() && !savedNewMember) {
+      if (adminMode && verifiedMemberPhone.trim()) {
         const digits = verifiedMemberPhone.replace(/\D/g, "");
+        advanceInFlight.current = true;
+        setAdvancingMember(true);
         try {
           const member = await adminApi.members.lookup(digits) as FoundMember;
           const sequence = ++lookupSequence.current;
@@ -1471,49 +1471,17 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
             return;
           }
           // A confirmed 404 is the only lookup failure that permits member creation.
+        } finally {
+          advanceInFlight.current = false;
+          setAdvancingMember(false);
         }
       }
       setP1Errors({});
-      const formattedAddress = formatAddressParts(addressParts);
-      const details = {
-        firstName: memberFirstName.trim(),
-        lastName: memberLastName.trim(),
-        name: `${memberFirstName.trim()} ${memberLastName.trim()}`,
-        email: memberEmail.trim(),
-        phone: verifiedMemberPhone.replace(/\D/g, ""),
-        address: formattedAddress,
-        employer: effectiveMemberEmployer,
-      };
-      advanceInFlight.current = true;
-      setAdvancingMember(true);
-      try {
-        let issuedToken = savedNewMember?.memberContextToken;
-        const id = await ensureRegistrationMember(
-          savedNewMember,
-          details,
-          async () => {
-            const created = await createRegistrationMember(details);
-            issuedToken = created.memberContextToken;
-            return created;
-          },
-          setSavedNewMember,
-        );
-        if (!issuedToken) throw new Error("Could not confirm the new member record. Please try again.");
-        setResolvedMemberId(id);
-        setMemberContextToken(issuedToken);
-        setAddress(formattedAddress);
-        setAddressConfirmed(true);
-      } catch (err) {
-        if (!adminMode && errorStatus(err) === 409) {
-          setPhoneVerificationError("We could not complete new-member registration. Please contact the temple office at gurukul@bhtohio.org for assistance.");
-          return;
-        }
-        toast.error(err instanceof Error ? err.message : "Could not save member details. Please try again.");
-        return;
-      } finally {
-        advanceInFlight.current = false;
-        setAdvancingMember(false);
-      }
+      // Nothing is saved here: the member is created with the student when the registration is submitted.
+      setResolvedMemberId(null);
+      setMemberContextToken(null);
+      setAddress(formatAddressParts(addressParts));
+      setAddressConfirmed(true);
     }
     setMembershipError("");
     setDetailsConfirmed(false);
@@ -1548,54 +1516,35 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
     const validEnrollments = enrollments.filter(e => e.courseId && e.levelId);
 
     setSaving(true);
-    let publicMemberCreationCollision = false;
     try {
-      let memberId = resolvedMemberId;
-      let token = memberContextToken ?? (isExistingMember ? foundMember?.memberContextToken : savedNewMember?.memberContextToken);
-
+      const memberId = isExistingMember ? resolvedMemberId : null;
+      const token = isExistingMember ? memberContextToken ?? foundMember?.memberContextToken : undefined;
+      // A new member is sent with the registration and created together with the student.
+      let newMember: { firstName: string; lastName: string; email: string; phone: string; employer?: string } | undefined;
       if (!isExistingMember) {
-        const details = {
+        newMember = {
           firstName: memberFirstName.trim(),
           lastName: memberLastName.trim(),
-          name: `${memberFirstName.trim()} ${memberLastName.trim()}`,
           email: memberEmail.trim(),
           phone: (adminMode ? memberPhone : phoneVerified).replace(/\D/g, ""),
-          address: address.trim(),
-          employer: effectiveMemberEmployer,
+          employer: effectiveMemberEmployer || undefined,
         };
-        if (!savedNewMember) {
-          const memberErrors: Errors = {
-            memberFirstName: validatePersonName(memberFirstName, "First name"),
-            memberLastName: validatePersonName(memberLastName, "Last name"),
-            memberEmail: validateEmail(details.email),
-            memberPhone: validatePhone(details.phone),
-          };
-          setP1Errors(memberErrors);
-          if (Object.values(memberErrors).some(Boolean)) {
-            setPhase("member-check");
-            focusFirstFieldError();
-            return;
-          }
+        const memberErrors: Errors = {
+          memberFirstName: validatePersonName(memberFirstName, "First name"),
+          memberLastName: validatePersonName(memberLastName, "Last name"),
+          memberEmail: validateEmail(newMember.email),
+          memberPhone: validatePhone(newMember.phone),
+        };
+        setP1Errors(memberErrors);
+        if (Object.values(memberErrors).some(Boolean)) {
+          setPhase("member-check");
+          focusFirstFieldError();
+          return;
         }
-        let issuedToken = savedNewMember?.memberContextToken;
-        memberId = await ensureRegistrationMember(savedNewMember, details, async () => {
-          try {
-            const created = await createRegistrationMember(details);
-            issuedToken = created.memberContextToken;
-            return created;
-          } catch (err) {
-            if (!adminMode && errorStatus(err) === 409) publicMemberCreationCollision = true;
-            throw err;
-          }
-        }, setSavedNewMember);
-        token = token ?? issuedToken;
-        if (!savedNewMember && !token) throw new Error("Could not confirm the new member record. Please return to the membership step.");
       }
-      if (!memberId || !token || !primaryMemberRole) {
+      if ((isExistingMember && (!memberId || !token)) || !primaryMemberRole) {
         throw new Error("Select a Primary Member and confirm the member record on the previous screen.");
       }
-      // Membership dates are changed only by renewal, never by registering a student.
-      await adminApi.members.patch(memberId, { policyAgreed: true });
 
       // Compute the membership fee decision for audit / record-keeping
       const membershipFeeDecision = !isExistingMember
@@ -1615,6 +1564,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
         isNewStudent:       isNew,
         memberId:           memberId ?? undefined,
         memberContextToken: token,
+        newMember,
         primaryMemberRole,
         registrationSource: adminMode ? "admin" : "public",
         membershipFeeDecision,
@@ -1640,13 +1590,17 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
       });
 
       onSuccess(result.studentCode, `${firstName.trim()} ${lastName.trim()}`, {
-        memberId:    memberId ?? undefined,
+        memberId:    result.memberId,
         isNewMember: result.isNewMember || isExistingMember === false,
         balance:     result.balance,
       });
     } catch (err: unknown) {
-      if (publicMemberCreationCollision) {
-        setPhoneVerificationError("We could not complete new-member registration. Please contact the temple office at gurukul@bhtohio.org for assistance.");
+      if (!isExistingMember && errorStatus(err) === 409 && errorCode(err) === "identity-exists") {
+        if (adminMode) {
+          toast.error(err instanceof Error ? err.message : "This phone number or email is already registered.");
+        } else {
+          setPhoneVerificationError("We could not complete new-member registration. Please contact the temple office at gurukul@bhtohio.org for assistance.");
+        }
         setPhase("member-check");
         return;
       }
@@ -2325,13 +2279,8 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
         {isExistingMember === false && (
           <div className="p-4 rounded-xl bg-orange-50 border border-orange-200 space-y-3">
             <p className="text-xs font-bold text-orange-800 uppercase tracking-wide">New Member Registration</p>
-            {savedNewMember && (
-              <p className="text-sm text-orange-800">
-                Your member record has already been saved. If student registration failed, retrying will reuse it. To change saved member details, choose Existing member and look up the record by phone.
-              </p>
-            )}
             <p className="text-sm text-orange-700">
-              Continuing will save your temple member record before student registration. A valid email address is required.
+              Your temple membership is created together with your student's registration when you submit on the last page. Nothing is saved before then. A valid email address is required.
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <Field label="First Name" required error={p1Errors.memberFirstName}>
@@ -2447,6 +2396,18 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
                   </div>
                 )}
 
+                {/* Membership fee recorded but not paid yet — registration can continue */}
+                {memberIsActive && membershipPaymentPending && (
+                  <div className="flex items-center gap-2 text-sm rounded-lg px-3 py-2 bg-amber-100 text-amber-900 border border-amber-300" data-testid="text-membership-payment-pending">
+                    <Clock className="w-4 h-4 shrink-0" />
+                    <span>
+                      Membership fee for <strong>{templeYear()}</strong> is <strong>pending</strong>
+                      {foundMember.memFeeDue - foundMember.memFeePaid > 0 ? ` ($${(foundMember.memFeeDue - foundMember.memFeePaid).toFixed(2)} due)` : ""}.
+                      Please pay it at the Temple Administration Desk.
+                    </span>
+                  </div>
+                )}
+
                 {/* Optional advance renewal for next year — active members only */}
                 {canRenewInAdvance && (
                   <label className={`flex items-start gap-3 cursor-pointer rounded-xl border-2 p-3 transition-colors select-none ${
@@ -2558,7 +2519,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
             }
             className="gap-2 min-w-40"
           >
-            {advancingMember ? <><Loader2 className="w-4 h-4 animate-spin" /> Saving member…</> : existingAction ? <>Continue with selected action <ChevronRight className="w-4 h-4" /></> : <>Continue <ChevronRight className="w-4 h-4" /></>}
+            {advancingMember ? <><Loader2 className="w-4 h-4 animate-spin" /> Checking…</> : existingAction ? <>Continue with selected action <ChevronRight className="w-4 h-4" /></> : <>Continue <ChevronRight className="w-4 h-4" /></>}
           </Button>
         </div>
       </div>
@@ -2716,7 +2677,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
               )}
               {primaryMemberRole === "mother" && primaryMember && (
                 <span className="text-xs font-semibold rounded-full bg-green-100 border border-green-200 text-green-800 px-2.5 py-1">
-                  Primary Member · {primaryMember.memberCode || `Member #${primaryMember.id}`}
+                  Primary Member · {primaryMember.memberCode || (primaryMember.id ? `Member #${primaryMember.id}` : "New member")}
                 </span>
               )}
             </div>
@@ -2782,7 +2743,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
               )}
               {primaryMemberRole === "father" && primaryMember && (
                 <span className="text-xs font-semibold rounded-full bg-green-100 border border-green-200 text-green-800 px-2.5 py-1">
-                  Primary Member · {primaryMember.memberCode || `Member #${primaryMember.id}`}
+                  Primary Member · {primaryMember.memberCode || (primaryMember.id ? `Member #${primaryMember.id}` : "New member")}
                 </span>
               )}
             </div>
@@ -3067,6 +3028,12 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
                   Annual Membership ({currentTempleYear})
                 </span>
                 <span className="font-semibold text-emerald-700">Already Paid ✓</span>
+              </div>
+            )}
+            {isExistingMember === true && memberIsActive && membershipPaymentPending && (
+              <div className="flex justify-between items-center text-sm border-t border-indigo-200 pt-2">
+                <span className="text-secondary">Annual Membership ({currentTempleYear}) — already billed, not included below</span>
+                <span className="font-semibold text-amber-700">Payment Pending</span>
               </div>
             )}
             <div className="flex justify-between items-center pt-2 border-t-2 border-indigo-300">

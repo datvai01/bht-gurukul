@@ -30,12 +30,25 @@ import { allocateStudentCode, formatStudentCode } from "../../lib/student-code";
 import { pgErrorInfo } from "../../lib/pg-error";
 import {
   resolvePrimaryParentContacts,
-  verifyNewMemberContextToken,
   verifyVerifiedMemberContextToken,
   type PrimaryMemberRole,
 } from "../../lib/member-context";
 import { getVerifiedAdmin, isSameOriginRequest } from "../../lib/admin-session";
-import { verifyPublicMemberAccess } from "../../lib/public-member-access";
+import {
+  getVerifiedPublicIdentity,
+  setPublicMemberAccessCookie,
+  verifyPublicMemberAccess,
+} from "../../lib/public-member-access";
+import {
+  genericIdentityError,
+  hasIdentityCollision,
+  identityExistsError,
+  insertMember,
+  lockIdentity,
+  type NewMemberValues,
+} from "../../lib/member-identity";
+import { isValidMemberNamePart } from "../../lib/member-name";
+import { isValidMemberEmail, normalizeMemberPhone } from "../../lib/member-phone";
 
 const router: IRouter = Router();
 // Students must be at least 6 on the administrator-configured Session Start Date.
@@ -353,7 +366,7 @@ router.post("/", async (req, res) => {
     const verifiedAdmin = await getVerifiedAdmin(req);
     const {
       studentCode, firstName, lastName, dob, grade, isNewStudent,
-      memberId, primaryMemberRole, memberContextToken,
+      memberId: submittedMemberId, newMember, primaryMemberRole, memberContextToken,
       motherName, motherPhone, motherEmail, motherEmployer,
       fatherName, fatherPhone, fatherEmail, fatherEmployer,
       address, volunteerParent, volunteerArea,
@@ -364,6 +377,8 @@ router.post("/", async (req, res) => {
       firstName: string; lastName: string;
       dob?: string; grade?: string; isNewStudent?: boolean;
       curriculumYear?: string; memberId?: number;
+      // A new member is created together with the student, in one transaction.
+      newMember?: { firstName?: unknown; lastName?: unknown; email?: unknown; phone?: unknown; employer?: unknown };
       primaryMemberRole?: string; memberContextToken?: string;
       motherName?: string; motherPhone?: string; motherEmail?: string; motherEmployer?: string;
       fatherName?: string; fatherPhone?: string; fatherEmail?: string; fatherEmployer?: string;
@@ -504,57 +519,104 @@ router.post("/", async (req, res) => {
         });
       }
     }
-    if (!memberId) {
+    if (Boolean(newMember) === Boolean(submittedMemberId)) {
       return res.status(400).json({ error: "A temple member record must be linked before registering a student." });
     }
     if (primaryMemberRole !== "mother" && primaryMemberRole !== "father") {
       return res.status(400).json({ error: "Choose whether the linked member is the mother or father." });
     }
-    // The member must have been looked up (existing) or just created (new) in this registration.
-    // Parents also need their verified-email cookie; an admin session stands in for it.
-    const sessionSecret = process.env.SESSION_SECRET;
-    if (!sessionSecret) {
-      return res.status(500).json({ error: "Member context validation is unavailable because server configuration is incomplete." });
+    if (!isCompleteAddress(address)) {
+      return res.status(400).json({ error: "A complete confirmed or updated home address with street, city, state and ZIP is required before registering a student." });
     }
-    const validExistingMemberContext = verifyVerifiedMemberContextToken(memberContextToken, memberId, sessionSecret);
-    const validNewMemberContext = verifyNewMemberContextToken(memberContextToken, memberId, sessionSecret);
-    const hasMemberAccess = verifiedAdmin ? true : await verifyPublicMemberAccess(req, memberId);
-    if (!(validNewMemberContext || validExistingMemberContext) || !hasMemberAccess) {
-      return res.status(401).json({ error: "Member verification is required before registering a student." });
-    }
-    const isNewMember = validNewMemberContext;
+    const isNewMember = Boolean(newMember);
     if (advanceMembershipRenewal && isNewMember) {
       return res.status(400).json({ error: "Advance membership renewal is available to existing members only." });
     }
     if ((isNewMember || advanceMembershipRenewal) && membershipFee === null) {
       return res.status(503).json({ error: "The annual membership fee is not configured. Please contact the administration." });
     }
-    if (!isCompleteAddress(address)) {
-      return res.status(400).json({ error: "A complete confirmed or updated home address with street, city, state and ZIP is required before registering a student." });
-    }
-    // Verify the member exists
-    const [memberCheck] = await db
-      .select({
-        id: membersTable.id,
-        address: membersTable.address,
-        createdAt: membersTable.createdAt,
-        name: membersTable.name,
-        phone: membersTable.phone,
-        email: membersTable.email,
-        employer: membersTable.employer,
-        membershipYear: membersTable.membershipYear,
-        validationStatus: membersTable.validationStatus,
-      })
-      .from(membersTable)
-      .where(eq(membersTable.id, memberId));
-    if (!memberCheck) {
-      return res.status(400).json({ error: "The specified temple member record does not exist." });
-    }
-    if (!membershipStatus(memberCheck.createdAt, undefined, memberCheck.membershipYear).isActive) {
-      return res.status(400).json({ error: "This membership expired on December 31. Renew it for the current calendar year before registering a student." });
-    }
-    if (!isCompleteAddress(memberCheck.address) || memberCheck.address.trim() !== address.trim()) {
-      return res.status(400).json({ error: "The home address must match the address on the member record. Confirm or update the member address before registering." });
+
+    // The member the student is linked to: an existing record, or the one created below.
+    let memberId = 0;
+    let newMemberValues: NewMemberValues | null = null;
+    let memberCheck: {
+      address: string | null; createdAt: Date | null; name: string | null; phone: string | null;
+      email: string | null; employer: string | null; membershipYear: number | null; validationStatus: string | null;
+    };
+    if (newMember) {
+      const memberFirstName = typeof newMember.firstName === "string" ? newMember.firstName.trim() : "";
+      const memberLastName = typeof newMember.lastName === "string" ? newMember.lastName.trim() : "";
+      if (!isValidMemberNamePart(memberFirstName) || !isValidMemberNamePart(memberLastName)) {
+        return res.status(400).json({ error: "Enter the member's first name and last name." });
+      }
+      const memberPhone = normalizeMemberPhone(newMember.phone);
+      if (!memberPhone) {
+        return res.status(400).json({ error: "Enter a valid 10-digit US phone number for the member." });
+      }
+      const memberEmail = typeof newMember.email === "string" ? newMember.email.trim().toLowerCase() : "";
+      if (!isValidMemberEmail(memberEmail)) {
+        return res.status(400).json({ error: "Enter a valid email address for the member." });
+      }
+      // Parents must have verified this phone and email for new-member registration.
+      if (!verifiedAdmin) {
+        const identity = getVerifiedPublicIdentity(req);
+        if (!identity || identity.mode !== "new" || identity.phone !== memberPhone || identity.email !== memberEmail) {
+          return res.status(401).json({ error: "Member verification is required before registering a student." });
+        }
+      }
+      newMemberValues = {
+        firstName: memberFirstName,
+        lastName: memberLastName,
+        name: `${memberFirstName} ${memberLastName}`,
+        email: memberEmail,
+        phone: memberPhone,
+        address: address.trim(),
+        employer: typeof newMember.employer === "string" ? newMember.employer.trim() || null : null,
+        isExistingMember: false,
+        policyAgreed: true,
+        membershipYear: templeYear(),
+      };
+      memberCheck = { ...newMemberValues, createdAt: new Date(), validationStatus: null };
+    } else {
+      memberId = Number(submittedMemberId);
+      if (!Number.isSafeInteger(memberId) || memberId < 1) {
+        return res.status(400).json({ error: "A temple member record must be linked before registering a student." });
+      }
+      // The member must have been looked up in this registration. Parents also need their
+      // verified-email cookie; an admin session stands in for it.
+      const sessionSecret = process.env.SESSION_SECRET;
+      if (!sessionSecret) {
+        return res.status(500).json({ error: "Member context validation is unavailable because server configuration is incomplete." });
+      }
+      const validMemberContext = verifyVerifiedMemberContextToken(memberContextToken, memberId, sessionSecret);
+      const hasMemberAccess = verifiedAdmin ? true : await verifyPublicMemberAccess(req, memberId);
+      if (!validMemberContext || !hasMemberAccess) {
+        return res.status(401).json({ error: "Member verification is required before registering a student." });
+      }
+      const [existingMember] = await db
+        .select({
+          id: membersTable.id,
+          address: membersTable.address,
+          createdAt: membersTable.createdAt,
+          name: membersTable.name,
+          phone: membersTable.phone,
+          email: membersTable.email,
+          employer: membersTable.employer,
+          membershipYear: membersTable.membershipYear,
+          validationStatus: membersTable.validationStatus,
+        })
+        .from(membersTable)
+        .where(eq(membersTable.id, memberId));
+      if (!existingMember) {
+        return res.status(400).json({ error: "The specified temple member record does not exist." });
+      }
+      if (!membershipStatus(existingMember.createdAt, undefined, existingMember.membershipYear).isActive) {
+        return res.status(400).json({ error: "This membership expired on December 31. Renew it for the current calendar year before registering a student." });
+      }
+      if (!isCompleteAddress(existingMember.address) || existingMember.address.trim() !== address.trim()) {
+        return res.status(400).json({ error: "The home address must match the address on the member record. Confirm or update the member address before registering." });
+      }
+      memberCheck = existingMember;
     }
     const primaryContacts = resolvePrimaryParentContacts(
       primaryMemberRole as PrimaryMemberRole,
@@ -567,7 +629,7 @@ router.post("/", async (req, res) => {
       });
     }
     // The verified member is the same parent (Mother or Father) on all of their students.
-    const recordedRoles = await db.selectDistinct({ role: studentsTable.primaryMemberRole })
+    const recordedRoles = isNewMember ? [] : await db.selectDistinct({ role: studentsTable.primaryMemberRole })
       .from(studentsTable)
       .where(and(eq(studentsTable.memberId, memberId), sql`${studentsTable.primaryMemberRole} IN ('mother', 'father')`));
     const recordedRole = recordedRoles.length === 1 ? recordedRoles[0]!.role : null;
@@ -597,6 +659,19 @@ router.post("/", async (req, res) => {
         if (!openDate || !closeDate || transactionDate < openDate || transactionDate > closeDate) {
           throw new StudentSubjectsError(403, "Registration is currently closed. Please contact the administration for assistance.");
         }
+      }
+      let createdMemberCode: string | null = null;
+      if (newMemberValues) {
+        // Create the member only now, with the student, so an abandoned registration saves nothing.
+        await lockIdentity(tx, newMemberValues.phone, newMemberValues.email);
+        if (await hasIdentityCollision(tx, newMemberValues.phone, newMemberValues.email)) {
+          throw new StudentSubjectsError(409, "identity-exists");
+        }
+        const member = await insertMember(tx, newMemberValues);
+        memberId = member.id;
+        createdMemberCode = member.memberCode;
+      } else {
+        await tx.update(membersTable).set({ policyAgreed: true }).where(eq(membersTable.id, memberId));
       }
       // Serialize concurrent submissions for one member/identity, then lock the matched profile.
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`gurukul-registration-member:${memberId}`}))`);
@@ -746,8 +821,12 @@ router.post("/", async (req, res) => {
             : "New membership created during student registration",
         }).onConflictDoNothing();
       }
-      return { ...student, registrationId: registration.id };
+      return { ...student, registrationId: registration.id, memberCode: createdMemberCode };
     });
+    // The parent's verified identity now belongs to the new member (for the payment step).
+    if (newMemberValues && !verifiedAdmin) {
+      setPublicMemberAccessCookie(res, newMemberValues.phone, newMemberValues.email, "new", memberId);
+    }
 
     await writeAudit(req, {
       moduleName: "Student Registration",
@@ -761,6 +840,8 @@ router.post("/", async (req, res) => {
       success: true,
       studentCode: newRegistration.studentCode,
       studentId: newRegistration.id,
+      memberId,
+      memberCode: newRegistration.memberCode,
       isNewMember,
       balance,
     });
@@ -768,6 +849,13 @@ router.post("/", async (req, res) => {
     if (err instanceof StudentSubjectsError) {
       if (err.message === "current-session-exists") {
         return res.status(409).json({ error: "current-session-exists", code: "current-session-exists" });
+      }
+      if (err.message === "identity-exists") {
+        // Admins get the specific reason; parents get a generic message that reveals nothing.
+        return res.status(409).json({
+          error: await getVerifiedAdmin(req) ? identityExistsError : genericIdentityError,
+          code: "identity-exists",
+        });
       }
       if (err.message === "ambiguous-student-match") {
         return res.status(409).json({ error: "More than one student matches this member, name, and date of birth. Contact the Gurukul office to resolve the records." });
@@ -779,6 +867,9 @@ router.post("/", async (req, res) => {
       req.log.warn({ constraint: pg.constraint }, "Student registration conflict");
       if (pg.constraint === "student_registrations_student_year_uniq") {
         return res.status(409).json({ error: "current-session-exists", code: "current-session-exists" });
+      }
+      if (pg.constraint?.startsWith("members_")) {
+        return res.status(409).json({ error: genericIdentityError, code: "identity-exists" });
       }
       if (pg.constraint === "students_student_code_unique") {
         return res.status(409).json({ error: "That student ID is already in use. Please try registering again to receive a new ID." });
