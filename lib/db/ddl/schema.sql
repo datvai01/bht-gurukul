@@ -510,6 +510,21 @@ CREATE TABLE "bulk_emails" (
 	"completed_at" timestamp
 );
 
+CREATE TABLE "email_settings" (
+	"id" integer PRIMARY KEY NOT NULL,
+	"enabled" boolean DEFAULT false NOT NULL,
+	"smtp_host" text DEFAULT '' NOT NULL,
+	"smtp_port" integer DEFAULT 587 NOT NULL,
+	"smtp_secure" boolean DEFAULT false NOT NULL,
+	"smtp_user" text DEFAULT '' NOT NULL,
+	"smtp_password_encrypted" text,
+	"from_email" text DEFAULT '' NOT NULL,
+	"from_name" text DEFAULT 'BHT Gurukul' NOT NULL,
+	"updated_by_admin_id" integer,
+	"updated_by_name" text,
+	"updated_at" timestamp DEFAULT now() NOT NULL
+);
+
 ALTER TABLE "admin_tasks" ADD CONSTRAINT "admin_tasks_assigned_to_id_admin_users_id_fk" FOREIGN KEY ("assigned_to_id") REFERENCES "public"."admin_users"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "admin_tasks" ADD CONSTRAINT "admin_tasks_created_by_id_admin_users_id_fk" FOREIGN KEY ("created_by_id") REFERENCES "public"."admin_users"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "attendance_records" ADD CONSTRAINT "attendance_records_course_level_id_course_levels_id_fk" FOREIGN KEY ("course_level_id") REFERENCES "public"."course_levels"("id") ON DELETE cascade ON UPDATE no action;
@@ -541,6 +556,7 @@ ALTER TABLE "weekly_updates" ADD CONSTRAINT "weekly_updates_level_id_course_leve
 ALTER TABLE "weekly_updates" ADD CONSTRAINT "weekly_updates_section_id_course_sections_id_fk" FOREIGN KEY ("section_id") REFERENCES "public"."course_sections"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "bulk_email_recipients" ADD CONSTRAINT "bulk_email_recipients_bulk_email_id_bulk_emails_id_fk" FOREIGN KEY ("bulk_email_id") REFERENCES "public"."bulk_emails"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "bulk_emails" ADD CONSTRAINT "bulk_emails_sent_by_admin_id_admin_users_id_fk" FOREIGN KEY ("sent_by_admin_id") REFERENCES "public"."admin_users"("id") ON DELETE set null ON UPDATE no action;
+ALTER TABLE "email_settings" ADD CONSTRAINT "email_settings_updated_by_admin_id_admin_users_id_fk" FOREIGN KEY ("updated_by_admin_id") REFERENCES "public"."admin_users"("id") ON DELETE set null ON UPDATE no action;
 CREATE UNIQUE INDEX "members_phone_normalized_uniq" ON "members" USING btree (regexp_replace(phone, '[^0-9]', '', 'g')) WHERE phone IS NOT NULL AND regexp_replace(phone, '[^0-9]', '', 'g') <> '';
 CREATE UNIQUE INDEX "bulk_email_recipients_email_key" ON "bulk_email_recipients" USING btree ("bulk_email_id","email");
 CREATE INDEX "bulk_email_recipients_status_idx" ON "bulk_email_recipients" USING btree ("bulk_email_id","status");

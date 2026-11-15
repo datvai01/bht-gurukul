@@ -19,6 +19,7 @@ import auditRouter from "./audit";
 import adminTasksRouter from "./admin-tasks";
 import dashboardStatsRouter from "./dashboard-stats";
 import bulkEmailRouter from "./bulk-email";
+import emailSettingsRouter from "./email-settings";
 
 const router: IRouter = Router();
 
@@ -42,5 +43,6 @@ router.use("/backfill", backfillRouter);
 router.use("/audit", auditRouter);
 router.use("/tasks", adminTasksRouter);
 router.use("/bulk-email", bulkEmailRouter);
+router.use("/email-settings", emailSettingsRouter);
 
 export default router;

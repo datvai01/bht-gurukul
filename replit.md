@@ -25,8 +25,8 @@ Accessible at `/admin`. Three roles with role-based access control.
 - **Admin sign-in has three checks**: math CAPTCHA → password/PIN → 6-digit code emailed to the admin
   (`POST /api/auth/admin-login`, then `POST /api/auth/admin-login/verify`). The code expires in 10 minutes,
   allows 5 tries, can be resent after 60 seconds, and at most 5 codes are sent per hour. The super admin's code
-  goes to `SUPER_ADMIN_VERIFICATION_EMAIL` when set, otherwise to its stored email. An admin without a valid
-  email cannot sign in. With `MEMBER_EMAIL_PROVIDER=console` (local only) the code is printed to the API log
+  always goes to vaibhavdatta@gmail.com (`SUPER_ADMIN_CODE_EMAIL` in `routes/auth.ts`); other admins' codes go
+  to their own email. An admin without a valid email cannot sign in. With `MEMBER_EMAIL_PROVIDER=console` (local only) the code is printed to the API log
   as "DEV: admin login verification code".
 - **Admin sessions last 2 hours** from sign-in (signed HttpOnly `admin_session` cookie); the UI signs the admin
   out when it ends.
@@ -183,6 +183,17 @@ course catalogue, membership tiers and the super admin from `scripts/reference-d
 e.g. `PORT=5173 BASE_PATH=/ API_PROXY_TARGET=http://localhost:3001 pnpm --filter @workspace/gurukul run dev`.
 With `MEMBER_EMAIL_PROVIDER=console` (development only, ignored in production) verification codes are
 written to the API log instead of being emailed.
+
+## Email delivery and Settings → Email
+
+All email (member verification codes, admin sign-in codes, Send Email) goes through
+`lib/email.ts`. The SMTP server in **Settings → Email** (super admin only; `routes/admin/email-settings.ts`,
+table `email_settings`) is used when enabled: host, port, security, username, password and sender
+email/name. The password is write-only and stored encrypted (AES-256-GCM, key derived from
+`SESSION_SECRET`; `lib/secret-box.ts`). When those settings are off, the environment is used
+(`MEMBER_EMAIL_PROVIDER`, `SMTP_*`). Tests: `node --test artifacts/api-server/src/lib/secret-box.test.mjs`
+and, against a running API, `node --test artifacts/api-server/test/email-settings.integration.mjs`
+(starts its own small SMTP server).
 
 ## Send Email (Student and Member Management)
 

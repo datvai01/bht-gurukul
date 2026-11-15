@@ -404,6 +404,33 @@ export const adminApi = {
     status: (id: number) => request<BulkEmailStatus>("GET", `/bulk-email/${id}`),
     retry: (id: number) => request<BulkEmailStatus>("POST", `/bulk-email/${id}/retry`, {}),
   },
+  // Settings → Email (super admin only). The SMTP password is write-only.
+  emailSettings: {
+    get: () => request<EmailSettingsView>("GET", "/email-settings"),
+    update: (data: EmailSettingsInput) => request<EmailSettingsView>("PUT", "/email-settings", data),
+    test: (to?: string) =>
+      request<{ ok: boolean; to: string; route: string; note?: string }>("POST", "/email-settings/test", to ? { to } : {}),
+  },
+};
+
+export type EmailSettingsInput = {
+  enabled: boolean;
+  smtpHost: string;
+  smtpPort: number;
+  smtpSecure: boolean;
+  smtpUser: string;
+  smtpPassword?: string; // blank keeps the saved password
+  fromEmail: string;
+  fromName: string;
+};
+
+export type EmailSettingsView = Omit<EmailSettingsInput, "smtpPassword"> & {
+  passwordSet: boolean;
+  updatedAt: string | null;
+  updatedByName: string | null;
+  problem: string | null;
+  activeRoute: string;
+  superAdminCodeEmail: string;
 };
 
 export type BulkEmailSource = "students" | "members";

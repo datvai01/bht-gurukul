@@ -3,7 +3,7 @@
  * the shared sender in ./email.
  */
 import { logger } from "./logger";
-import { isConsoleEmailProvider, sendEmail } from "./email";
+import { sendEmail, usesConsoleEmail } from "./email";
 
 export type VerificationPurpose = "member" | "admin login";
 
@@ -21,7 +21,7 @@ export async function sendVerificationEmail(
 ): Promise<EmailSendResult> {
   const { subject, lead } = PURPOSES[purpose];
   // Local development only: print the code to the API server log instead of emailing it.
-  if (isConsoleEmailProvider()) {
+  if (await usesConsoleEmail()) {
     logger.warn({ email, code }, `DEV: ${purpose} verification code (not emailed)`);
     return { ok: true };
   }

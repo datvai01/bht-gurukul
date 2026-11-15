@@ -9,7 +9,7 @@ from the Drizzle schema in `lib/db/src/schema/`. It contains no table data or cr
 |------|-------------|
 | `schema.sql` | Full database schema — enums, tables, foreign keys, unique constraints and indexes |
 
-## Tables (33)
+## Tables (34)
 
 ### Core Gurukul
 | Table | Purpose |
@@ -37,6 +37,7 @@ from the Drizzle schema in `lib/db/src/schema/`. It contains no table data or cr
 | `admin_users` | Super admin and admin accounts (password / PIN hashes) |
 | `portal_users` | Teacher / Assistant portal accounts (phone + bcrypt PIN) |
 | `portal_settings` | Global portal configuration key-value store |
+| `email_settings` | SMTP server and sender for all email (super admin only; password encrypted) |
 | `member_access_challenges` | One-time codes: member email verification, admin sign-in codes, rate limits |
 | `admin_tasks` | Admin tasks and reminders |
 | `audit_logs` | Administrative activity history |

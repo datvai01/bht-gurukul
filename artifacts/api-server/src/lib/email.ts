@@ -1,12 +1,14 @@
 /**
- * Sends one email through the provider chosen by MEMBER_EMAIL_PROVIDER: smtp, gmail, resend, or
- * console (local development only: the message is logged instead of sent). Every message goes to
- * a single recipient, so no recipient ever sees another's address.
+ * Sends one email. The SMTP server from Settings → Email (super admin) is used when it is enabled;
+ * otherwise the provider chosen by MEMBER_EMAIL_PROVIDER: smtp, gmail, resend, or console (local
+ * development only: the message is logged instead of sent). Every message goes to a single
+ * recipient, so no recipient ever sees another's address.
  */
 import { ReplitConnectors } from "@replit/connectors-sdk";
 import nodemailer from "nodemailer";
 import { logger } from "./logger";
 import { isValidMemberEmail } from "./member-phone";
+import { activeSmtpConfig } from "./email-settings";
 
 export type OutgoingEmail = {
   to: string;
@@ -24,6 +26,24 @@ export function emailProvider(): string | undefined {
 
 export function isConsoleEmailProvider(): boolean {
   return emailProvider() === "console" && process.env.NODE_ENV !== "production";
+}
+
+/** True when messages are only logged (local development without Settings SMTP). */
+export async function usesConsoleEmail(): Promise<boolean> {
+  return isConsoleEmailProvider() && !(await activeSmtpConfig());
+}
+
+/** Which delivery route is in effect, for the Settings page. */
+export async function describeEmailRoute(): Promise<string> {
+  if (await activeSmtpConfig()) return "SMTP server from these settings";
+  const provider = emailProvider();
+  if (provider === "console") {
+    return process.env.NODE_ENV === "production" ? "None (console provider is disabled in production)" : "Console log only (local development; nothing is sent)";
+  }
+  if (provider === "gmail") return "Gmail connector (environment)";
+  if (provider !== "resend" && smtpSettings()) return "SMTP server from environment variables";
+  if (provider === "resend" || (!provider && process.env.RESEND_FROM_EMAIL?.trim())) return "Resend connector (environment)";
+  return "None configured — emails will fail";
 }
 
 function normalizeSender(value: unknown): string | null {
@@ -53,6 +73,7 @@ function smtpSettings() {
 function getSmtpTransport(settings: NonNullable<ReturnType<typeof smtpSettings>>): nodemailer.Transporter {
   const key = JSON.stringify(settings);
   if (!smtpTransport || smtpTransportKey !== key) {
+    smtpTransport?.close(); // settings changed: drop connections to the old server
     smtpTransport = nodemailer.createTransport({
       host: settings.host, port: settings.port, secure: settings.secure,
       auth: { user: settings.user, pass: settings.pass },
@@ -68,6 +89,27 @@ function errorText(err: unknown): string {
 }
 
 export async function sendEmail(message: OutgoingEmail): Promise<EmailResult> {
+  // Settings → Email takes precedence over the environment.
+  const configured = await activeSmtpConfig();
+  if (configured) {
+    try {
+      await getSmtpTransport({
+        host: configured.host, port: configured.port, secure: configured.secure,
+        user: configured.user, pass: configured.pass, from: configured.fromEmail,
+      }).sendMail({
+        // The sender name and address are the ones the super admin saved.
+        from: { name: configured.fromName, address: configured.fromEmail },
+        to: message.to,
+        subject: message.subject,
+        text: message.text,
+        ...(message.html ? { html: message.html } : {}),
+      });
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: errorText(err) };
+    }
+  }
+
   const provider = emailProvider();
   if (provider === "console") {
     if (process.env.NODE_ENV === "production") return { ok: false, error: "The console email provider is disabled in production." };

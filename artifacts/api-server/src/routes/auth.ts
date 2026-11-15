@@ -50,11 +50,12 @@ export async function seedSuperAdmin() {
 
 type AdminRow = typeof adminUsersTable.$inferSelect;
 
-// Where an admin's sign-in code is sent. The super admin signs in as admin@gurukul.org, which may
-// not be a real inbox, so SUPER_ADMIN_VERIFICATION_EMAIL can name the mailbox that receives it.
+// Where an admin's sign-in code is sent. The super admin signs in as admin@gurukul.org, which is
+// not a real inbox, so the super admin's codes always go to this mailbox.
+export const SUPER_ADMIN_CODE_EMAIL = "vaibhavdatta@gmail.com";
+
 function verificationEmailFor(admin: AdminRow): string | null {
-  const configured = admin.role === "super_admin" ? process.env.SUPER_ADMIN_VERIFICATION_EMAIL : undefined;
-  const email = (configured || admin.email || "").trim().toLowerCase();
+  const email = (admin.role === "super_admin" ? SUPER_ADMIN_CODE_EMAIL : admin.email ?? "").trim().toLowerCase();
   return isValidMemberEmail(email) ? email : null;
 }
 
