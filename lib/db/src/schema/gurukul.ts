@@ -330,6 +330,10 @@ export const paymentsTable = pgTable("payments", {
   paymentDate: text("payment_date"),
   // Why an unpaid balance is waiting: "Temple Desk Payment" | "Temple Desk Validation/Payment"
   pendingReason: text("pending_reason"),
+  // The verified admin who recorded the payment as received, and when.
+  receivedByAdminId: integer("received_by_admin_id").references(() => adminUsersTable.id, { onDelete: "set null" }),
+  receivedByAdminName: text("received_by_admin_name"),
+  receivedAt: timestamp("received_at"),
   createdAt: timestamp("created_at").defaultNow(),
 });
 
@@ -352,6 +356,10 @@ export const studentFeesTable = pgTable("student_fees", {
   receiptId:      text("receipt_id"),
   paymentDate:    text("payment_date"),
   pendingReason:  text("pending_reason"),   // same values as payments.pending_reason
+  // The verified admin who recorded the payment as received, and when.
+  receivedByAdminId:   integer("received_by_admin_id").references(() => adminUsersTable.id, { onDelete: "set null" }),
+  receivedByAdminName: text("received_by_admin_name"),
+  receivedAt:          timestamp("received_at"),
   createdAt:      timestamp("created_at").defaultNow(),
 }, (t) => [
   // A student is charged each one-time fee at most once.

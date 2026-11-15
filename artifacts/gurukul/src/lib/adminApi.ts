@@ -150,6 +150,13 @@ export const adminApi = {
       receiptId?:     string | null;
       paymentDate?:   string | null;
     }) => request("PATCH", `/students/payments/${enrollmentId}`, data),
+    // Temple Desk received payment in full for the selected course and one-time fees.
+    markPaid: (studentCode: string, data: {
+      enrollmentIds: number[]; feeIds: number[];
+      paymentMethod: "Cash" | "Check" | "Zelle"; receiptId?: string; paymentDate?: string;
+    }) => request<{ success: boolean; amountReceived: number; receivedBy: string; receivedAt: string }>(
+      "POST", `/students/${encodeURIComponent(studentCode)}/mark-paid`, data,
+    ),
     duplicates: () => request<unknown[][]>("GET", "/students/duplicates"),
     merge:      (data: { canonicalCode: string; duplicateCodes: string[] }) =>
       request<{ success: boolean; merged: number }>("POST", "/students/merge", data),

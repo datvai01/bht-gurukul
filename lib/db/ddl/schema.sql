@@ -307,6 +307,9 @@ CREATE TABLE "payments" (
 	"receipt_id" text,
 	"payment_date" text,
 	"pending_reason" text,
+	"received_by_admin_id" integer,
+	"received_by_admin_name" text,
+	"received_at" timestamp,
 	"created_at" timestamp DEFAULT now(),
 	CONSTRAINT "payments_enrollment_id_unique" UNIQUE("enrollment_id")
 );
@@ -353,6 +356,9 @@ CREATE TABLE "student_fees" (
 	"receipt_id" text,
 	"payment_date" text,
 	"pending_reason" text,
+	"received_by_admin_id" integer,
+	"received_by_admin_name" text,
+	"received_at" timestamp,
 	"created_at" timestamp DEFAULT now(),
 	CONSTRAINT "student_fees_student_type_uniq" UNIQUE("student_id","fee_type")
 );
@@ -541,10 +547,12 @@ ALTER TABLE "members" ADD CONSTRAINT "members_tier_id_membership_tiers_id_fk" FO
 ALTER TABLE "membership_payments" ADD CONSTRAINT "membership_payments_member_id_members_id_fk" FOREIGN KEY ("member_id") REFERENCES "public"."members"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "parent_notifications" ADD CONSTRAINT "parent_notifications_course_id_courses_id_fk" FOREIGN KEY ("course_id") REFERENCES "public"."courses"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "payments" ADD CONSTRAINT "payments_enrollment_id_enrollments_id_fk" FOREIGN KEY ("enrollment_id") REFERENCES "public"."enrollments"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "payments" ADD CONSTRAINT "payments_received_by_admin_id_admin_users_id_fk" FOREIGN KEY ("received_by_admin_id") REFERENCES "public"."admin_users"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "section_assignments" ADD CONSTRAINT "section_assignments_section_id_course_sections_id_fk" FOREIGN KEY ("section_id") REFERENCES "public"."course_sections"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "section_assignments" ADD CONSTRAINT "section_assignments_teacher_id_teachers_id_fk" FOREIGN KEY ("teacher_id") REFERENCES "public"."teachers"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "student_fees" ADD CONSTRAINT "student_fees_student_id_students_id_fk" FOREIGN KEY ("student_id") REFERENCES "public"."students"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "student_fees" ADD CONSTRAINT "student_fees_registration_id_student_registrations_id_fk" FOREIGN KEY ("registration_id") REFERENCES "public"."student_registrations"("id") ON DELETE set null ON UPDATE no action;
+ALTER TABLE "student_fees" ADD CONSTRAINT "student_fees_received_by_admin_id_admin_users_id_fk" FOREIGN KEY ("received_by_admin_id") REFERENCES "public"."admin_users"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "student_registrations" ADD CONSTRAINT "student_registrations_student_id_students_id_fk" FOREIGN KEY ("student_id") REFERENCES "public"."students"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "students" ADD CONSTRAINT "students_member_id_members_id_fk" FOREIGN KEY ("member_id") REFERENCES "public"."members"("id") ON DELETE no action ON UPDATE no action;
 ALTER TABLE "teacher_assignments" ADD CONSTRAINT "teacher_assignments_teacher_id_teachers_id_fk" FOREIGN KEY ("teacher_id") REFERENCES "public"."teachers"("id") ON DELETE cascade ON UPDATE no action;

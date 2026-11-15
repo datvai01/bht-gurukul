@@ -39,6 +39,10 @@ type Enrollment = {
   amountPaid: number;
   paymentMethod: string;
   receiptId: string;
+  paymentDate: string | null;
+  // Verified admin who recorded the payment as received, and when.
+  receivedBy: string | null;
+  receivedAt: string | null;
 };
 
 type Student = {
@@ -86,6 +90,9 @@ type StudentFee = {
   pendingReason: string | null;
   paymentMethod: string;
   receiptId: string;
+  paymentDate: string | null;
+  receivedBy: string | null;
+  receivedAt: string | null;
 };
 
 type RawRow = Record<string, unknown>;
@@ -255,6 +262,9 @@ function groupRows(raw: RawRow[]): Student[] {
         amountPaid:    r.amountPaid as number ?? 0,
         paymentMethod: r.paymentMethod as string ?? "-",
         receiptId:     r.receiptId as string ?? "-",
+        paymentDate:   r.paymentDate as string | null ?? null,
+        receivedBy:    r.receivedBy as string | null ?? null,
+        receivedAt:    r.receivedAt as string | null ?? null,
       };
       s.enrollments.push(enr);
     }
@@ -804,6 +814,25 @@ function RegisterStudentPanel({ onClose, onRegistered }: { onClose: () => void; 
 
 // ─── Payment Drawer ───────────────────────────────────────────────────────────
 
+function templeToday(): string {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit",
+  }).formatToParts(new Date());
+  const value = (type: string) => parts.find(part => part.type === type)!.value;
+  return `${value("year")}-${value("month")}-${value("day")}`;
+}
+
+// "Received by Priya · Nov 15, 2026" for a payment recorded by an admin.
+function ReceivedBy({ name, at }: { name: string | null; at: string | null }) {
+  if (!name) return null;
+  const when = at ? new Date(at).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" }) : null;
+  return (
+    <div className="flex items-center gap-1 text-[11px] text-green-800" data-testid="text-received-by">
+      <UserCheck className="w-3 h-3" /> Received by <span className="font-semibold">{name}</span>{when ? ` · ${when}` : ""}
+    </div>
+  );
+}
+
 function PaymentDrawer({ student, onClose, onRefresh }: {
   student:   Student;
   onClose:   () => void;
@@ -895,6 +924,68 @@ function PaymentDrawer({ student, onClose, onRefresh }: {
   }
   const balance   = totalDue - totalPaid;
 
+  // ── Mark selected fees as paid (Temple Desk) ─────────────────────────────
+  const unpaidCourses = student.enrollments.filter(e => e.enrollmentId != null && e.paymentStatus !== "Paid");
+  const bagUnpaid = !!bagFee && bagFee.paymentStatus !== "Paid";
+  const [selectedEnrollments, setSelectedEnrollments] = useState<Set<number>>(new Set());
+  const [bagSelected, setBagSelected] = useState(false);
+  const [payMethod,   setPayMethod]   = useState<"" | "Cash" | "Check" | "Zelle">("");
+  const [payReceipt,  setPayReceipt]  = useState("");
+  const [payDate,     setPayDate]     = useState(templeToday);
+  const [marking,     setMarking]     = useState(false);
+
+  // After a refresh, drop anything that is no longer unpaid.
+  useEffect(() => {
+    const unpaid = new Set(unpaidCourses.map(e => e.enrollmentId!));
+    setSelectedEnrollments(prev => new Set([...prev].filter(id => unpaid.has(id))));
+    if (!bagUnpaid) setBagSelected(false);
+  }, [student]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const selectedCount = selectedEnrollments.size + (bagSelected ? 1 : 0);
+  const unpaidCount   = unpaidCourses.length + (bagUnpaid ? 1 : 0);
+  const selectedTotal =
+    unpaidCourses.filter(e => selectedEnrollments.has(e.enrollmentId!)).reduce((a, e) => a + e.amountDue - e.amountPaid, 0) +
+    (bagSelected && bagFee ? bagFee.amountDue - bagFee.amountPaid : 0);
+
+  function toggleEnrollment(id: number) {
+    setSelectedEnrollments(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  }
+  function toggleAllUnpaid() {
+    const all = selectedCount === unpaidCount;
+    setSelectedEnrollments(all ? new Set() : new Set(unpaidCourses.map(e => e.enrollmentId!)));
+    setBagSelected(!all && bagUnpaid);
+  }
+
+  async function markSelectedPaid() {
+    if (!payMethod) {
+      toast.error("Choose how the payment was received.");
+      return;
+    }
+    setMarking(true);
+    try {
+      const result = await adminApi.students.markPaid(student.id, {
+        enrollmentIds: [...selectedEnrollments],
+        feeIds: bagSelected && bagFee ? [bagFee.id] : [],
+        paymentMethod: payMethod,
+        receiptId: payReceipt.trim() || undefined,
+        paymentDate: payDate || undefined,
+      });
+      toast.success(`$${result.amountReceived.toFixed(2)} recorded as received by ${result.receivedBy}`);
+      setSelectedEnrollments(new Set());
+      setBagSelected(false);
+      setPayReceipt("");
+      onRefresh();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not record the payment");
+    } finally {
+      setMarking(false);
+    }
+  }
+
   const inputCls  = "w-full px-2.5 py-1.5 text-sm border border-border rounded-lg focus:outline-none focus:ring-1 focus:ring-primary bg-white";
   const selectCls = `${inputCls} cursor-pointer`;
 
@@ -927,12 +1018,24 @@ function PaymentDrawer({ student, onClose, onRefresh }: {
             </p>
           )}
           {bagFee && (
-            <div className="rounded-xl border border-border p-4 space-y-2.5" data-testid="card-bag-supplies-fee">
+            <div className={`rounded-xl border p-4 space-y-2.5 ${bagSelected ? "border-primary bg-primary/5" : "border-border"}`} data-testid="card-bag-supplies-fee">
               <div className="flex items-center justify-between gap-2">
-                <div>
-                  <div className="text-sm font-semibold text-secondary">🎒 Bag &amp; Supplies Fee</div>
-                  <div className="text-xs text-muted-foreground mt-0.5">One-time fee for a new student</div>
-                </div>
+                <label className={`flex items-start gap-2.5 ${bagUnpaid ? "cursor-pointer" : ""}`}>
+                  {bagUnpaid && (
+                    <input
+                      type="checkbox"
+                      checked={bagSelected}
+                      onChange={() => setBagSelected(v => !v)}
+                      className="mt-0.5 w-4 h-4 accent-primary shrink-0"
+                      aria-label="Select Bag & Supplies fee"
+                      data-testid="checkbox-mark-paid-bag"
+                    />
+                  )}
+                  <div>
+                    <div className="text-sm font-semibold text-secondary">🎒 Bag &amp; Supplies Fee</div>
+                    <div className="text-xs text-muted-foreground mt-0.5">One-time fee for a new student</div>
+                  </div>
+                </label>
                 <span className={`text-xs px-2 py-0.5 rounded-full font-medium shrink-0 ${PAY_BADGE[bagFee.paymentStatus] ?? "bg-gray-100 text-gray-500"}`}>
                   {bagFee.paymentStatus === "Pending" && bagFee.pendingReason ? `Pending – ${bagFee.pendingReason}` : bagFee.paymentStatus}
                 </span>
@@ -989,6 +1092,7 @@ function PaymentDrawer({ student, onClose, onRefresh }: {
                       </div>
                     </div>
                   </div>
+                  {bagFee.paymentStatus === "Paid" && <ReceivedBy name={bagFee.receivedBy} at={bagFee.receivedAt} />}
                   <button onClick={startBagEdit} className="w-full flex items-center justify-center gap-1.5 py-1.5 text-xs text-primary border border-primary/30 rounded-lg hover:bg-primary/5">
                     <Pencil className="w-3 h-3" /> Edit Payment
                   </button>
@@ -998,10 +1102,24 @@ function PaymentDrawer({ student, onClose, onRefresh }: {
           )}
           {student.enrollments.length === 0 ? (
             <p className="text-sm text-muted-foreground text-center py-8">No enrollments found.</p>
-          ) : student.enrollments.map((e, i) => (
-            <div key={i} className="rounded-xl border border-border p-4 space-y-2.5">
+          ) : student.enrollments.map((e, i) => {
+            const selectable = e.enrollmentId != null && e.paymentStatus !== "Paid";
+            const selected = selectable && selectedEnrollments.has(e.enrollmentId!);
+            return (
+            <div key={i} className={`rounded-xl border p-4 space-y-2.5 ${selected ? "border-primary bg-primary/5" : "border-border"}`}>
               {/* Course + Level + Status badge */}
               <div className="flex items-center justify-between gap-2">
+                <label className={`flex items-start gap-2.5 ${selectable ? "cursor-pointer" : ""}`}>
+                {selectable && (
+                  <input
+                    type="checkbox"
+                    checked={selected}
+                    onChange={() => toggleEnrollment(e.enrollmentId!)}
+                    className="mt-0.5 w-4 h-4 accent-primary shrink-0"
+                    aria-label={`Select ${e.course} fee`}
+                    data-testid={`checkbox-mark-paid-${e.enrollmentId}`}
+                  />
+                )}
                 <div>
                   <div className="flex items-center gap-1.5 text-sm font-semibold text-secondary">
                     <span>{e.courseIcon}</span>
@@ -1016,6 +1134,7 @@ function PaymentDrawer({ student, onClose, onRefresh }: {
                     </span>
                   )}
                 </div>
+                </label>
                 <span className={`text-xs px-2 py-0.5 rounded-full font-medium shrink-0 ${PAY_BADGE[e.paymentStatus] ?? "bg-gray-100 text-gray-500"}`}>
                   {e.paymentStatus === "Pending" && e.pendingReason ? `Pending – ${e.pendingReason}` : e.paymentStatus}
                 </span>
@@ -1117,6 +1236,7 @@ function PaymentDrawer({ student, onClose, onRefresh }: {
                       <span>Enrolled: {new Date(e.enrollDate).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}</span>
                     )}
                   </div>
+                  {e.paymentStatus === "Paid" && <ReceivedBy name={e.receivedBy} at={e.receivedAt} />}
 
                   {/* Edit button */}
                   <button
@@ -1129,8 +1249,64 @@ function PaymentDrawer({ student, onClose, onRefresh }: {
                 </>
               )}
             </div>
-          ))}
+            );
+          })}
         </div>
+
+        {/* Record a Temple Desk payment for the selected fees */}
+        {unpaidCount > 0 && (
+          <div className="border-t border-border px-5 py-3 space-y-2.5 bg-white" data-testid="panel-mark-paid">
+            <div className="flex items-center justify-between gap-2">
+              <label className="flex items-center gap-2 text-xs font-semibold text-secondary cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selectedCount === unpaidCount}
+                  ref={el => { if (el) el.indeterminate = selectedCount > 0 && selectedCount < unpaidCount; }}
+                  onChange={toggleAllUnpaid}
+                  className="w-4 h-4 accent-primary"
+                  data-testid="checkbox-mark-paid-all"
+                />
+                Select all unpaid ({unpaidCount})
+              </label>
+              {selectedCount > 0 && (
+                <span className="text-xs text-muted-foreground">{selectedCount} selected · ${selectedTotal.toFixed(2)}</span>
+              )}
+            </div>
+            {selectedCount > 0 && (
+              <>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="text-[10px] uppercase tracking-wide text-muted-foreground font-semibold block mb-1">Received as *</label>
+                    <select value={payMethod} onChange={ev => setPayMethod(ev.target.value as "" | "Cash" | "Check" | "Zelle")} className={selectCls} data-testid="select-mark-paid-method">
+                      <option value="">— Choose —</option>
+                      <option value="Cash">Cash</option>
+                      <option value="Check">Check</option>
+                      <option value="Zelle">Zelle</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="text-[10px] uppercase tracking-wide text-muted-foreground font-semibold block mb-1">Receipt / Check #</label>
+                    <input value={payReceipt} onChange={ev => setPayReceipt(ev.target.value)} placeholder="Optional" className={inputCls} data-testid="input-mark-paid-receipt" />
+                  </div>
+                  <div>
+                    <label className="text-[10px] uppercase tracking-wide text-muted-foreground font-semibold block mb-1">Date</label>
+                    <input type="date" value={payDate} max={templeToday()} onChange={ev => setPayDate(ev.target.value)} className={inputCls} />
+                  </div>
+                </div>
+                <button
+                  onClick={markSelectedPaid}
+                  disabled={marking || !payMethod}
+                  className="w-full flex items-center justify-center gap-1.5 py-2 text-sm font-semibold bg-green-600 text-white rounded-lg hover:bg-green-700 disabled:opacity-50 transition-colors"
+                  data-testid="button-mark-paid"
+                >
+                  {marking ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserCheck className="w-4 h-4" />}
+                  Mark {selectedCount} as Paid · ${selectedTotal.toFixed(2)}
+                </button>
+                <p className="text-[11px] text-muted-foreground">Recorded as received by you, in full, and saved to the audit log.</p>
+              </>
+            )}
+          </div>
+        )}
 
         {/* Footer summary */}
         <div className="border-t border-border px-5 py-4 bg-gray-50">

@@ -30,6 +30,9 @@ export interface AuditOpts {
   previousValue?: unknown;
   newValue?:      unknown;
   curriculumYear?: string | null;
+  // The verified admin session, when the route has one. Used instead of the client's
+  // X-User-* headers, which the browser can set to anything.
+  actor?:         { name: string; role: string };
 }
 
 export function getAdminInfo(req: Request): { adminName: string; adminRole: string } {
@@ -43,7 +46,9 @@ export function getAdminInfo(req: Request): { adminName: string; adminRole: stri
 
 export async function writeAudit(req: Request, opts: AuditOpts): Promise<void> {
   try {
-    const { adminName, adminRole } = getAdminInfo(req);
+    const { adminName, adminRole } = opts.actor
+      ? { adminName: opts.actor.name, adminRole: opts.actor.role }
+      : getAdminInfo(req);
     const ip =
       (req.headers["x-forwarded-for"] as string | undefined)
         ?.split(",")[0]

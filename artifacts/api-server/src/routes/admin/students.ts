@@ -33,7 +33,7 @@ import {
   verifyVerifiedMemberContextToken,
   type PrimaryMemberRole,
 } from "../../lib/member-context";
-import { getVerifiedAdmin, isSameOriginRequest } from "../../lib/admin-session";
+import { getVerifiedAdmin, isSameOriginRequest, type VerifiedAdmin } from "../../lib/admin-session";
 import {
   getVerifiedPublicIdentity,
   setPublicMemberAccessCookie,
@@ -201,6 +201,9 @@ async function buildStudentList() {
       amountPaid:     paymentsTable.amountPaid,
       paymentMethod:  paymentsTable.paymentMethod,
       receiptId:      paymentsTable.receiptId,
+      paymentDate:    paymentsTable.paymentDate,
+      receivedBy:     paymentsTable.receivedByAdminName,
+      receivedAt:     paymentsTable.receivedAt,
       // One-time Bag & Supplies fee (new students)
       bagFeeId:       studentFeesTable.id,
       bagFeeDue:      studentFeesTable.amountDue,
@@ -209,6 +212,9 @@ async function buildStudentList() {
       bagFeeReason:   studentFeesTable.pendingReason,
       bagFeeMethod:   studentFeesTable.paymentMethod,
       bagFeeReceipt:  studentFeesTable.receiptId,
+      bagFeeDate:     studentFeesTable.paymentDate,
+      bagFeeReceivedBy: studentFeesTable.receivedByAdminName,
+      bagFeeReceivedAt: studentFeesTable.receivedAt,
     })
     .from(studentsTable)
     .leftJoin(membersTable, eq(membersTable.id, studentsTable.memberId))
@@ -261,6 +267,9 @@ async function buildStudentList() {
     amountPaid:     parseFloat(r.amountPaid ?? "0"),
     paymentMethod:  r.paymentMethod ?? "-",
     receiptId:      r.receiptId ?? "-",
+    paymentDate:    r.paymentDate ?? null,
+    receivedBy:     r.receivedBy ?? null,
+    receivedAt:     r.receivedAt ?? null,
     bagFee: r.bagFeeId == null ? null : {
       id:            r.bagFeeId,
       amountDue:     parseFloat(r.bagFeeDue ?? "0"),
@@ -269,6 +278,9 @@ async function buildStudentList() {
       pendingReason: r.bagFeeReason ?? null,
       paymentMethod: r.bagFeeMethod ?? "",
       receiptId:     r.bagFeeReceipt ?? "",
+      paymentDate:   r.bagFeeDate ?? null,
+      receivedBy:    r.bagFeeReceivedBy ?? null,
+      receivedAt:    r.bagFeeReceivedAt ?? null,
     },
   }));
 }
@@ -1354,6 +1366,141 @@ router.post("/:code/payment-choice", async (req, res): Promise<void> => {
   }
 });
 
+// POST /api/admin/students/:code/mark-paid — the Temple Desk received payment in full for the
+// selected course fees and Bag & Supplies fee. Each item is stamped with the verified admin who
+// received it, and one audit entry lists every item with its previous status.
+const RECEIVED_PAYMENT_METHODS = new Set(["Cash", "Check", "Zelle"]);
+function positiveIds(value: unknown): number[] | null {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some(id => !Number.isSafeInteger(id) || id < 1)) return null;
+  return [...new Set(value as number[])];
+}
+router.post("/:code/mark-paid", async (req, res): Promise<void> => {
+  if (!isSameOriginRequest(req)) {
+    res.status(403).json({ error: "Request origin could not be verified." });
+    return;
+  }
+  try {
+    const admin = await getVerifiedAdmin(req);
+    if (!admin) {
+      res.status(401).json({ error: "An active admin session is required." });
+      return;
+    }
+    const body = (req.body ?? {}) as {
+      enrollmentIds?: unknown; feeIds?: unknown; paymentMethod?: unknown; receiptId?: unknown; paymentDate?: unknown;
+    };
+    const enrollmentIds = positiveIds(body.enrollmentIds);
+    const feeIds = positiveIds(body.feeIds);
+    if (!enrollmentIds || !feeIds || enrollmentIds.length + feeIds.length === 0) {
+      res.status(400).json({ error: "Select at least one fee to mark as paid." });
+      return;
+    }
+    if (typeof body.paymentMethod !== "string" || !RECEIVED_PAYMENT_METHODS.has(body.paymentMethod)) {
+      res.status(400).json({ error: "Choose how the payment was received: Cash, Check or Zelle." });
+      return;
+    }
+    const paymentMethod = body.paymentMethod;
+    const receiptId = typeof body.receiptId === "string" ? body.receiptId.trim().slice(0, 100) || null : null;
+    const today = templeDate();
+    const paymentDate = body.paymentDate === undefined || body.paymentDate === "" ? today : body.paymentDate;
+    if (typeof paymentDate !== "string" || !isIsoCalendarDate(paymentDate) || paymentDate > today) {
+      res.status(400).json({ error: "The payment date must be a valid date that is not in the future." });
+      return;
+    }
+    const receivedAt = new Date();
+    const received = {
+      paymentStatus: "Paid" as const,
+      pendingReason: null,
+      paymentMethod,
+      receiptId,
+      paymentDate,
+      receivedByAdminId: admin.id,
+      receivedByAdminName: admin.name,
+      receivedAt,
+    };
+
+    const result = await db.transaction(async tx => {
+      const [student] = await tx.select({ id: studentsTable.id, name: studentsTable.name })
+        .from(studentsTable).where(eq(studentsTable.studentCode, req.params.code));
+      if (!student) throw new StudentSubjectsError(404, "Student not found.");
+
+      const courses = enrollmentIds.length ? await tx.select({
+        paymentId: paymentsTable.id,
+        enrollmentId: paymentsTable.enrollmentId,
+        amountDue: paymentsTable.amountDue,
+        amountPaid: paymentsTable.amountPaid,
+        paymentStatus: paymentsTable.paymentStatus,
+      }).from(paymentsTable)
+        .innerJoin(enrollmentsTable, eq(enrollmentsTable.id, paymentsTable.enrollmentId))
+        .where(and(inArray(paymentsTable.enrollmentId, enrollmentIds), eq(enrollmentsTable.studentId, student.id)))
+        .for("update") : [];
+      const fees = feeIds.length ? await tx.select({
+        id: studentFeesTable.id,
+        feeType: studentFeesTable.feeType,
+        amountDue: studentFeesTable.amountDue,
+        amountPaid: studentFeesTable.amountPaid,
+        paymentStatus: studentFeesTable.paymentStatus,
+      }).from(studentFeesTable)
+        .where(and(inArray(studentFeesTable.id, feeIds), eq(studentFeesTable.studentId, student.id)))
+        .for("update") : [];
+      if (courses.length !== enrollmentIds.length || fees.length !== feeIds.length) {
+        throw new StudentSubjectsError(400, "One or more selected fees do not belong to this student.");
+      }
+      // A stale screen must not overwrite a payment someone else already recorded.
+      if ([...courses, ...fees].some(item => item.paymentStatus === "Paid")) {
+        throw new StudentSubjectsError(409, "One or more selected fees are already paid. Refresh and try again.");
+      }
+
+      const items: { item: string; amount: number; previousStatus: string; previousPaid: number }[] = [];
+      for (const course of courses) {
+        await tx.update(paymentsTable).set({ ...received, amountPaid: course.amountDue })
+          .where(eq(paymentsTable.id, course.paymentId));
+        items.push({
+          item: `Course enrollment #${course.enrollmentId}`,
+          amount: parseFloat(course.amountDue),
+          previousStatus: course.paymentStatus,
+          previousPaid: parseFloat(course.amountPaid),
+        });
+      }
+      for (const fee of fees) {
+        await tx.update(studentFeesTable).set({ ...received, amountPaid: fee.amountDue })
+          .where(eq(studentFeesTable.id, fee.id));
+        items.push({
+          item: `${fee.feeType} (fee #${fee.id})`,
+          amount: parseFloat(fee.amountDue),
+          previousStatus: fee.paymentStatus,
+          previousPaid: parseFloat(fee.amountPaid),
+        });
+      }
+      const total = items.reduce((sum, item) => sum + item.amount - item.previousPaid, 0);
+      return { student, items, total };
+    });
+
+    await writeAudit(req, {
+      moduleName: "Student Registration",
+      actionType: "Edit",
+      entityName: `Payment received — ${result.student.name} (${req.params.code})`,
+      entityId: req.params.code,
+      previousValue: result.items.map(({ item, previousStatus, previousPaid }) => ({ item, status: previousStatus, amountPaid: previousPaid })),
+      newValue: {
+        items: result.items.map(({ item, amount }) => ({ item, status: "Paid", amountPaid: amount })),
+        amountReceived: result.total,
+        paymentMethod, receiptId, paymentDate,
+        receivedBy: admin.name,
+      },
+      actor: { name: admin.name, role: admin.role },
+    });
+    res.json({ success: true, amountReceived: result.total, receivedBy: admin.name, receivedAt });
+  } catch (err) {
+    if (err instanceof StudentSubjectsError) {
+      res.status(err.statusCode).json({ error: err.message });
+      return;
+    }
+    req.log.error({ err }, "Failed to mark fees as paid");
+    res.status(500).json({ error: "Could not record the payment." });
+  }
+});
+
 // GET /api/admin/students/:code/current-registration?memberId=N
 router.get("/:code/current-registration", async (req, res): Promise<void> => {
   const memberId = Number(req.query.memberId);
@@ -2148,8 +2295,16 @@ router.delete("/:code", async (req, res) => {
   }
 });
 
+// Who received a payment: set when an admin marks it Paid, cleared when it is no longer Paid.
+function receivedStamp(admin: VerifiedAdmin, paymentStatus: string | undefined) {
+  if (paymentStatus === undefined) return {};
+  if (paymentStatus !== "Paid") return { receivedByAdminId: null, receivedByAdminName: null, receivedAt: null };
+  return { receivedByAdminId: admin.id, receivedByAdminName: admin.name, receivedAt: new Date() };
+}
+
 // PATCH /api/admin/students/payments/:enrollmentId — update payment details
 router.patch("/payments/:enrollmentId", async (req, res) => {
+  if (!isSameOriginRequest(req)) return res.status(403).json({ error: "Request origin could not be verified." });
   if (!await requireVerifiedAdmin(req, res)) return;
   try {
     const enrollmentId = parseInt(req.params.enrollmentId);
@@ -2182,14 +2337,18 @@ router.patch("/payments/:enrollmentId", async (req, res) => {
     if (Object.keys(updates).length === 0) {
       return res.status(400).json({ error: "No fields to update" });
     }
+    const admin = await getVerifiedAdmin(req);
+    if (!admin) return res.status(401).json({ error: "An active admin session is required." });
+    const stamp = receivedStamp(admin, paymentStatus);
 
-    await db.update(paymentsTable).set(updates).where(eq(paymentsTable.id, existing.id));
+    await db.update(paymentsTable).set({ ...updates, ...stamp }).where(eq(paymentsTable.id, existing.id));
     await writeAudit(req, {
       moduleName: "Student Registration",
       actionType: "Edit",
       entityName: `Payment — enrollment #${enrollmentId}`,
       entityId:   String(enrollmentId),
-      newValue:   updates,
+      newValue:   { ...updates, ...(paymentStatus === "Paid" ? { receivedBy: admin.name } : {}) },
+      actor:      { name: admin.name, role: admin.role },
     });
     res.json({ success: true });
   } catch (err) {
@@ -2217,14 +2376,18 @@ router.patch("/fees/:feeId", async (req, res) => {
     if (paymentMethod !== undefined) updates.paymentMethod = paymentMethod || null;
     if (receiptId !== undefined) updates.receiptId = receiptId || null;
     if (paymentDate !== undefined) updates.paymentDate = paymentDate || null;
-    const [fee] = await db.update(studentFeesTable).set(updates).where(eq(studentFeesTable.id, feeId)).returning();
+    const admin = await getVerifiedAdmin(req);
+    if (!admin) return res.status(401).json({ error: "An active admin session is required." });
+    const stamp = receivedStamp(admin, paymentStatus);
+    const [fee] = await db.update(studentFeesTable).set({ ...updates, ...stamp }).where(eq(studentFeesTable.id, feeId)).returning();
     if (!fee) return res.status(404).json({ error: "Fee record not found" });
     await writeAudit(req, {
       moduleName: "Student Registration",
       actionType: "Edit",
       entityName: `Student fee #${feeId} (${fee.feeType})`,
       entityId: feeId,
-      newValue: updates,
+      newValue: { ...updates, ...(paymentStatus === "Paid" ? { receivedBy: admin.name } : {}) },
+      actor: { name: admin.name, role: admin.role },
     });
     res.json(fee);
   } catch (err) {
