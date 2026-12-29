@@ -131,7 +131,9 @@ after(async () => {
   await q("DELETE FROM weekly_updates WHERE title LIKE $1", like);
   await q("DELETE FROM admin_messages WHERE subject LIKE $1", like);
   await q("DELETE FROM students WHERE name LIKE $1", like);
-  await q("DELETE FROM members WHERE name LIKE $1", like);
+  const family = [`family.${TAG}@example.com`];
+  await q("DELETE FROM students WHERE member_id IN (SELECT id FROM members WHERE email = $1)", family);
+  await q("DELETE FROM members WHERE name LIKE $1 OR email = $2", [...like, ...family]);
   await q("DELETE FROM courses WHERE name LIKE $1", like);
   await q("DELETE FROM portal_users WHERE name LIKE $1", like);
   await q("DELETE FROM audit_logs WHERE admin_name LIKE $1", like);
@@ -178,7 +180,7 @@ test("the screens each role uses still load", async () => {
     teacher: ["/courses", "/attendance/levels", "/weekly-updates", "/weekly-updates/form-meta", "/teacher-notes", "/announcements", "/events", "/teachers", "/messaging/recipients", "/messaging/employers", "/messaging/daily-stats", "/messaging/teacher-inbox"],
     assistant: ["/courses", "/attendance/levels"],
     coordinator: ["/courses", "/teachers", "/teachers/assistants", "/inventory", "/events", "/announcements", "/testimonials", "/attendance/levels", "/weekly-updates", "/messaging/inbox", "/messaging/messages"],
-    operations: ["/dashboard/summary", "/dashboard/stats", "/announcements", "/events", "/courses", "/teachers", "/inventory", "/attendance/summary"],
+    operations: ["/dashboard/summary", "/dashboard/stats", "/announcements", "/events", "/courses", "/teachers", "/inventory", "/attendance/summary", "/members", "/students", "/membership-tiers"],
     admin: ["/dashboard/stats", "/admin-users", "/portal-users", "/audit", "/settings", "/members", "/students", "/tasks", "/teachers", "/membership-tiers"],
   };
   for (const [key, paths] of Object.entries(pages)) for (const path of paths) {
@@ -233,6 +235,63 @@ test("coordinators change only their own course and cannot widen their access", 
   assert.equal((await call("PUT", path, { courseIds: [ids.other.courseId] })).status, 403);
   assert.equal((await call("PUT", path, { courseIds: [ids.mine.courseId] })).status, 200);
   assert.equal((await call("PUT", path, { courseIds: [] })).status, 200);
+});
+
+test("an operations manager looks after students and members under their own name", async () => {
+  const { call } = who.operations;
+  const by = `${TAG} Operations`;
+  const family = { firstName: "Office", lastName: "Family", email: `family.${TAG}@example.com`, phone: phone() };
+  const added = await call("POST", "/api/admin/members", family);
+  assert.equal(added.status, 201, JSON.stringify(added.body));
+  const member = `/api/admin/members/${added.body.id}`;
+  assert.equal((await call("PUT", member, { employer: "Temple" })).status, 200);
+  assert.equal((await call("PATCH", `${member}/validate`, { idCardTypeSeen: "Passport" })).status, 200);
+  const paid = await call("POST", `${member}/membership-payment`, { amountDue: 20, amountPaid: 20, paymentStatus: "Paid", paymentMethod: "Cash" });
+  assert.equal(paid.status, 200, JSON.stringify(paid.body));
+  assert.equal(paid.body.updatedByAdminName, by);
+  assert.equal((await call("PATCH", `${member}/renew`, { amountDue: 20, amountPaid: 20, paymentStatus: "Paid" })).status, 200);
+  const detail = await call("GET", member);
+  assert.deepEqual([detail.status, detail.body.employer, detail.body.validatedByAdminName], [200, "Temple", by]);
+
+  // Registering a child needs no code from the parent, as for admins.
+  const lookup = await call("POST", "/api/admin/members/lookup", { phone: family.phone });
+  assert.equal(lookup.status, 200, JSON.stringify(lookup.body));
+  assert.equal((await who.coordinator.call("POST", "/api/admin/members/lookup", { phone: family.phone })).status, 403);
+  const [level] = await q(`SELECT l.id FROM course_levels l JOIN courses c ON c.id = l.course_id
+    WHERE l.status = 'Active' AND c.archived_at IS NULL AND c.fee IS NOT NULL AND c.age_group LIKE '5+%' ORDER BY l.id LIMIT 1`);
+  const address = "123 Maple Dr, Powell, OH 43065";
+  assert.equal((await call("PATCH", member, { address })).status, 200);
+  const registered = await call("POST", "/api/admin/students", {
+    firstName: "Office", lastName: "Child", dob: `${new Date().getFullYear() - 10}-04-02`, grade: "4th", primaryMemberRole: "mother",
+    address, policyAccepted: true, enrollments: [{ courseLevelId: level.id, sectionId: null }],
+    motherName: "Office Family", motherPhone: family.phone, motherEmail: family.email,
+    memberId: added.body.id, memberContextToken: lookup.body.memberContextToken,
+  });
+  assert.equal(registered.status, 201, JSON.stringify(registered.body));
+
+  const student = `/api/admin/students/${TAG}-Mine`;
+  assert.ok((await call("GET", "/api/admin/students")).body.some(row => JSON.stringify(row).includes(`${TAG}-Mine`)));
+  assert.equal((await call("PATCH", student, { grade: "5th" })).status, 200);
+  for (const isActive of [false, true]) assert.equal((await call("PATCH", `${student}/status`, { isActive })).status, 200);
+  const [enrollment] = await q("SELECT id FROM enrollments WHERE student_id = $1", [ids.mine.studentId]);
+  await q("INSERT INTO payments (enrollment_id, amount_due, amount_paid, payment_status) VALUES ($1, 35, 0, 'Pending')", [enrollment.id]);
+  const received = await call("POST", `${student}/mark-paid`, { enrollmentIds: [enrollment.id], paymentMethod: "Cash" });
+  assert.equal(received.status, 200, JSON.stringify(received.body));
+  const [payment] = await q("SELECT payment_status, received_by_admin_name FROM payments WHERE enrollment_id = $1", [enrollment.id]);
+  assert.deepEqual(payment, { payment_status: "Paid", received_by_admin_name: by });
+  const [{ n }] = await q("SELECT COUNT(*)::int AS n FROM audit_logs WHERE admin_name = $1", [by]);
+  assert.ok(n >= 6, `only ${n} audit entries`);
+
+  // Coordinators and teachers stay out, also on the routes parents use.
+  for (const key of ["coordinator", "teacher"]) {
+    for (const path of ["/api/admin/members", member, "/api/admin/students", `${member}/students`]) {
+      assert.equal((await who[key].call("GET", path)).status, 403, `${key} ${path}`);
+    }
+    assert.equal((await who[key].call("PATCH", member, { policyAgreed: true })).status, 403, key);
+  }
+  for (const [method, path] of [["POST", "/records/delete"], ["POST", "/students/merge"], ["GET", "/students/duplicates"], ["GET", "/records/bulk/guide"], ["POST", "/bulk-email/send"], ["POST", "/membership-tiers"]]) {
+    assert.equal((await call(method, `/api/admin${path}`, method === "GET" ? undefined : {})).status, 403, path);
+  }
 });
 
 test("changes from another website are refused", async () => {

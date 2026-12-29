@@ -20,7 +20,7 @@ const ADMINS = ["super_admin", "admin"] as const;
 const COORDINATORS = [...ADMINS, "course_coordinator"] as const;
 const TEACHERS = [...COORDINATORS, "teacher"] as const;
 const CLASSROOM = [...TEACHERS, "assistant"] as const;
-const DASHBOARD = [...ADMINS, "operations_manager"] as const;
+const OFFICE = [...ADMINS, "operations_manager"] as const;
 const ALL_STAFF = [...CLASSROOM, "operations_manager"] as const;
 
 type Rule = readonly [methods: string, path: RegExp, access: Access];
@@ -40,8 +40,19 @@ const PUBLIC_RULES: readonly Rule[] = [
 ];
 
 const STAFF_RULES: readonly Rule[] = [
-  ["GET", /^\/dashboard\/(summary|stats)$/, DASHBOARD],
+  ["GET", /^\/dashboard\/(summary|stats)$/, OFFICE],
   ["GET", /^\/(announcements|events|courses)$/, ALL_STAFF],
+
+  // Student and Member Management for the office. Deleting, merging duplicates, linking old records,
+  // bulk Excel updates and bulk email are not listed, so they stay with admins.
+  ["GET", /^\/(students|members|members\/\d+|membership-tiers)$/, OFFICE],
+  ["POST", /^\/members(\/\d+\/membership-payment)?$/, OFFICE],
+  ["PUT", /^\/members\/\d+$/, OFFICE],
+  ["PATCH", /^\/members\/\d+\/validate$/, OFFICE],
+  ["PATCH", /^\/students\/(payments|fees)\/\d+$/, OFFICE],
+  ["PATCH", /^\/students\/enrollments\/\d+\/section$/, OFFICE],
+  ["PATCH", /^\/students\/[^/]+(\/(status|subjects))?$/, OFFICE],
+  ["POST", /^\/students\/[^/]+\/mark-paid$/, OFFICE],
 
   // Staff Management. Adding and deleting staff stay with admins; the teachers router limits
   // coordinators to people who work only in their course, and hides contact details from teachers.
@@ -61,7 +72,7 @@ const STAFF_RULES: readonly Rule[] = [
   ["DELETE", /^\/courses\/sections\/\d+\/unassign\/\d+$/, COORDINATORS],
 
   // Classroom
-  ["GET", /^\/attendance\/summary$/, DASHBOARD],
+  ["GET", /^\/attendance\/summary$/, OFFICE],
   ["GET", /^\/attendance(\/levels|\/history)?$/, CLASSROOM],
   ["POST", /^\/attendance$/, CLASSROOM],
   ["GET", /^\/weekly-updates(\/form-meta)?$/, TEACHERS],

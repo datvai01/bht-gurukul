@@ -8,7 +8,7 @@ import {
 } from "@workspace/db/schema";
 import { eq, like, or } from "drizzle-orm";
 import Stripe from "stripe";
-import { getVerifiedAdmin } from "../lib/admin-session";
+import { getVerifiedOfficeStaff } from "../lib/admin-session";
 import { verifyPublicMemberAccess } from "../lib/public-member-access";
 import { templeDate } from "../lib/membership";
 import { extendMembershipThrough, registrationBalance } from "../lib/registration-balance";
@@ -42,7 +42,7 @@ router.post("/create-intent", async (req, res) => {
     }
     const balance = await registrationBalance(db, studentCode);
     // The same answer for an unknown student and someone else's, so student IDs cannot be probed.
-    if (!balance || (!await getVerifiedAdmin(req) && !await verifyPublicMemberAccess(req, balance.memberId))) {
+    if (!balance || (!await getVerifiedOfficeStaff(req) && !await verifyPublicMemberAccess(req, balance.memberId))) {
       res.status(404).json({ error: "Registration not found." });
       return;
     }

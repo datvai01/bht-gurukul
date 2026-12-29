@@ -275,7 +275,7 @@ test("role-based route access, authentication and forged cookies are enforced", 
   assert.equal((await ops("GET", "/api/admin/attendance/summary")).status, 200);
   for (const path of [
     "/api/admin/settings", "/api/admin/admin-users", "/api/admin/audit",
-    "/api/admin/records/bulk/guide", "/api/admin/membership-tiers",
+    "/api/admin/records/bulk/guide",
   ]) {
     assert.equal((await ops("GET", path)).status, 403, `ops manager should be denied ${path}`);
   }
@@ -534,8 +534,13 @@ test("admin users CRUD validates accounts, syncs coordinator teacher records and
   assert.equal((await admin("POST", "/api/admin/admin-users", { name: "X", phone: "123" })).status, 400);
   assert.equal((await admin("POST", "/api/admin/admin-users", { name: "X", phone: nextPhone(), role: "course_coordinator", email: `c.${TAG}@example.com` })).status, 400);
   assert.equal((await admin("POST", "/api/admin/admin-users", { name: "X", phone: nextPhone(), role: "course_coordinator", assignedCourseId: 1 })).status, 400);
-  assert.equal((await admin("POST", "/api/admin/admin-users", { name: "Dup", phone: fixtures.regular.phone, role: "admin" })).status, 409);
+  assert.equal((await admin("POST", "/api/admin/admin-users", { name: "Dup", phone: fixtures.regular.phone, email: `dup.${TAG}@example.com`, role: "admin" })).status, 409);
   assert.equal((await admin("POST", "/api/admin/admin-users", { name: "Evil", phone: nextPhone(), role: "admin" }, { origin: "https://evil.example" })).status, 403);
+  for (const role of ["admin", "operations_manager"]) for (const email of [undefined, "", "not-an-email"]) {
+    const refused = await admin("POST", "/api/admin/admin-users", { name: "X", phone: nextPhone(), role, email });
+    assert.equal(refused.status, 400);
+    assert.match(refused.body.error, /email/i);
+  }
 
   // Coordinator new email → auto-created/linked teacher record; assigned course name resolved.
   const coordPhone = nextPhone();
@@ -636,6 +641,15 @@ test("admin users CRUD validates accounts, syncs coordinator teacher records and
   assert.equal((await admin("PUT", `/api/admin/admin-users/${fixtures.regular.id}`, { name: `${TAG} Admin`, status: "active", role: "not-a-role" })).status, 400);
   assert.equal((await admin("PUT", `/api/admin/admin-users/${fixtures.regular.id}`, { name: `${TAG} Admin`, status: "active", phone: "123" })).status, 400);
   assert.equal((await admin("PUT", `/api/admin/admin-users/${fixtures.regular.id}`, { name: `${TAG} Admin`, status: "active", phone: fixtures.ops.phone })).status, 409);
+  // An email can be added to or changed on any account, and never removed.
+  const opsUrl = `/api/admin/admin-users/${fixtures.ops.id}`;
+  const opsEdit = { name: `${TAG} Ops`, phone: fixtures.ops.phone, status: "active", role: "operations_manager" };
+  await q("UPDATE admin_users SET email = NULL WHERE id = $1", [fixtures.ops.id]);
+  assert.equal((await admin("PUT", opsUrl, opsEdit)).status, 400);
+  const withEmail = await admin("PUT", opsUrl, { ...opsEdit, email: ` ops2.${TAG}@example.com ` });
+  assert.deepEqual([withEmail.status, withEmail.body.email], [200, `ops2.${TAG}@example.com`]);
+  assert.equal((await admin("PUT", opsUrl, { ...opsEdit, email: "" })).status, 400);
+  assert.equal((await admin("PUT", opsUrl, opsEdit)).body.email, `ops2.${TAG}@example.com`);
 
   // Super admin protections.
   const superId = fixtures.superId;

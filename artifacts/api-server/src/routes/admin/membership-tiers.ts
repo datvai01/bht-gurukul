@@ -13,7 +13,7 @@ import { Router, type IRouter, type Request, type Response } from "express";
 import { count, eq } from "drizzle-orm";
 import { db } from "@workspace/db";
 import { membersTable, membershipTiersTable, portalSettingsTable } from "@workspace/db/schema";
-import { getVerifiedAdmin, isSameOriginRequest } from "../../lib/admin-session";
+import { getVerifiedAdmin, getVerifiedOfficeStaff, isSameOriginRequest } from "../../lib/admin-session";
 import { writeAudit } from "../../lib/audit";
 import { FIXED_FEE_KEY, REGISTRATION_TIER_KEY, loadFeeContext } from "../../lib/membership-fees";
 import { pgErrorInfo } from "../../lib/pg-error";
@@ -67,9 +67,10 @@ function parseTier(body: Record<string, unknown>) {
   } };
 }
 
+// Operations managers read the types to fill in the member form; only admins change them.
 router.get("/", async (req, res) => {
-  if (!await requireAdmin(req, res)) return;
-  res.json(await feeSettings());
+  if (!await getVerifiedOfficeStaff(req)) return res.status(401).json({ error: "An active admin session is required." });
+  return res.json(await feeSettings());
 });
 
 router.post("/", async (req, res) => {

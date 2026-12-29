@@ -14,6 +14,13 @@ export interface VerifiedAdmin {
   role: "admin" | "super_admin";
 }
 
+/** Admins, plus the operations managers who run Student and Member Management. */
+export interface VerifiedOfficeStaff {
+  id: number;
+  name: string;
+  role: VerifiedAdmin["role"] | "operations_manager";
+}
+
 function sessionSecret(): string | null {
   return process.env.SESSION_SECRET || null;
 }
@@ -92,7 +99,7 @@ export function readAdminSession(req: Request): number | null {
   return claims.adminId as number;
 }
 
-export async function getVerifiedAdmin(req: Request): Promise<VerifiedAdmin | null> {
+async function activeAccount(req: Request) {
   const adminId = readAdminSession(req);
   if (adminId === null) return null;
 
@@ -107,8 +114,18 @@ export async function getVerifiedAdmin(req: Request): Promise<VerifiedAdmin | nu
     .where(eq(adminUsersTable.id, adminId))
     .limit(1);
 
-  if (!admin || admin.status !== "active" || (admin.role !== "admin" && admin.role !== "super_admin")) {
-    return null;
-  }
-  return { id: admin.id, name: admin.name, role: admin.role };
+  return admin?.status === "active" ? admin : null;
+}
+
+export async function getVerifiedAdmin(req: Request): Promise<VerifiedAdmin | null> {
+  const account = await activeAccount(req);
+  if (!account || (account.role !== "admin" && account.role !== "super_admin")) return null;
+  return { id: account.id, name: account.name, role: account.role };
+}
+
+/** For everyday work on students and members. Deleting, merging, bulk changes and email need getVerifiedAdmin. */
+export async function getVerifiedOfficeStaff(req: Request): Promise<VerifiedOfficeStaff | null> {
+  const account = await activeAccount(req);
+  if (!account || (account.role !== "admin" && account.role !== "super_admin" && account.role !== "operations_manager")) return null;
+  return { id: account.id, name: account.name, role: account.role };
 }

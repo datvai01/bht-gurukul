@@ -43,6 +43,9 @@ Accessible at `/admin`. Three roles with role-based access control.
 - **Coordinators** edit and reset PINs only for staff who work in their course and no other; only admins add or delete
   staff or change a staff member's phone or email. Teachers see colleagues' names and courses, not contact details, and
   never see payment amounts.
+- **Operations managers** run Student Registration, Student Management and Member Management: add and edit records,
+  change subjects, validate, renew and record payments (`getVerifiedOfficeStaff`). Deleting, merging duplicates, linking
+  old records, bulk Excel updates and bulk email are for admins (`getVerifiedAdmin`).
 - **Messages to parents**: the server works out who the sender may write to (`lib/message-recipients.ts`), stores each
   recipient in `admin_message_recipients`, and the Parents Portal shows a family only its own messages. More than 10
   parents needs a second admin's sign-in.
@@ -51,7 +54,7 @@ Accessible at `/admin`. Three roles with role-based access control.
   `TRUST_PROXY_HOPS` in production (`lib/client-address.ts`).
 
 **PIN auth features:**
-- Admin creates users at `/admin/roles` (User Management) — system generates a random 4-digit PIN shown once
+- Admin creates users at `/admin/roles` (User Management) with a required email, where sign-in codes go — system generates a random 4-digit PIN shown once
 - Admin can reset any user's PIN (new PIN displayed once, old one instantly invalid)
 - Max 5 failed attempts → 15-minute account lock
 - Users can change their own PIN in Settings → Change PIN section

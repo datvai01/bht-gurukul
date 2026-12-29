@@ -348,7 +348,7 @@ const SECTIONS: SpecSection[] = [
     overview:
       "The portal has five roles: Super Admin, Gurukul Admin, Course Coordinator, Operations Manager, Teacher, and Assistant. Each role sees only the modules they need. Super Admin and Gurukul Admin have full access. Course Coordinators focus on academic and communications modules. Operations Managers focus on student, member, and registration data. Teachers handle classroom-level operations including Weekly Updates and the Communication Hub. Assistants have a more limited scope: Courses & Classes, Attendance, and Course Documents only — they cannot send Weekly Updates or access the Communication Hub.",
     steps: [
-      { heading: "Create an admin account", detail: "Go to User Management → click Add User. Enter the user's full name, US phone number (used as username), choose their role from the dropdown (Gurukul Admin / Course Coordinator / Operations Manager), and set a temporary 4-digit PIN. The PIN is shown once — copy and share it securely. The user logs in with their phone number + PIN." },
+      { heading: "Create an admin account", detail: "Go to User Management → click Add User. Enter the user's full name, US phone number (used as username) and email address, and choose their role from the dropdown (Gurukul Admin / Course Coordinator / Operations Manager). A 4-digit PIN is created and shown once — copy and share it securely. The user logs in with their phone number + PIN, then the code emailed to them. An account marked \"No email\" cannot sign in until you click Edit and add one." },
       { heading: "Edit an admin's role", detail: "Click Edit on any admin row. Change the Role dropdown and click Save Changes. The change takes effect on their next login. An audit log entry records the role change." },
       { heading: "Deactivate an account", detail: "Click Deactivate on the row. The user is immediately blocked from logging in. Their data and history are preserved. Click Activate to restore access." },
       { heading: "Reset a PIN", detail: "Click Reset PIN on any row. A new 4-digit PIN is generated and shown once. Share it with the user — the old PIN stops working immediately." },
@@ -358,7 +358,7 @@ const SECTIONS: SpecSection[] = [
     notes: [
       "Super Admin (admin@gurukul.org) logs in with email + password and cannot be deactivated, deleted, or have their role changed.",
       "Course Coordinators can access: Course Management, Staff Management, Inventory, Communication Hub, and Calendar.",
-      "Operations Managers can access: Dashboard, Student Registration, Student Management, and Member Management.",
+      "Operations Managers can access: Dashboard, Student Registration, Student Management, and Member Management. They can add and edit records, change subjects, validate and renew members, and record payments. Deleting, merging duplicates, Bulk Update and Send Email are for admins.",
       "Neither Course Coordinators nor Operations Managers can access User Management, Audit Logs, or Settings — those remain Admin-only.",
       "Role changes are recorded in the Audit Log with the old and new role for accountability.",
       "A user whose account is deactivated is blocked instantly — no grace period.",

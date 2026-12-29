@@ -33,7 +33,7 @@ import {
   verifyVerifiedMemberContextToken,
   type PrimaryMemberRole,
 } from "../../lib/member-context";
-import { getVerifiedAdmin, isSameOriginRequest, type VerifiedAdmin } from "../../lib/admin-session";
+import { getVerifiedAdmin, getVerifiedOfficeStaff, isSameOriginRequest, type VerifiedOfficeStaff } from "../../lib/admin-session";
 import {
   getVerifiedPublicIdentity,
   setPublicMemberAccessCookie,
@@ -128,15 +128,22 @@ function isIsoCalendarDate(value: string): boolean {
     date.getUTCDate() === day;
 }
 
-async function requireVerifiedAdmin(req: Request, res: Response): Promise<boolean> {
+async function requireOfficeStaff(req: Request, res: Response): Promise<boolean> {
   try {
-    if (await getVerifiedAdmin(req)) return true;
+    if (await getVerifiedOfficeStaff(req)) return true;
   } catch (err) {
     req.log.error({ err }, "Failed to verify admin session");
     res.status(500).json({ error: "Could not verify admin session." });
     return false;
   }
   res.status(401).json({ error: "An active admin session is required." });
+  return false;
+}
+
+// Merging duplicates and linking old records change many families at once, so they need an admin.
+async function requireAdmin(req: Request, res: Response): Promise<boolean> {
+  if (await getVerifiedAdmin(req)) return true;
+  res.status(403).json({ error: "Only an administrator can do this." });
   return false;
 }
 
@@ -343,7 +350,7 @@ router.get("/meta", async (req, res) => {
 
 // GET /api/admin/students/unlinked-count — how many students have no member record
 router.get("/unlinked-count", async (req, res) => {
-  if (!await requireVerifiedAdmin(req, res)) return;
+  if (!await requireAdmin(req, res)) return;
   try {
     const [{ value }] = await db
       .select({ value: count() })
@@ -358,7 +365,7 @@ router.get("/unlinked-count", async (req, res) => {
 
 // GET /api/admin/students
 router.get("/", async (req, res) => {
-  if (!await requireVerifiedAdmin(req, res)) return;
+  if (!await requireOfficeStaff(req, res)) return;
   try {
     res.json(await buildStudentList());
   } catch (err) {
@@ -373,7 +380,7 @@ router.post("/", async (req, res) => {
     return res.status(403).json({ error: "Request origin could not be verified." });
   }
   try {
-    const verifiedAdmin = await getVerifiedAdmin(req);
+    const verifiedAdmin = await getVerifiedOfficeStaff(req);
     const {
       studentCode, firstName, lastName, dob, grade, isNewStudent,
       memberId: submittedMemberId, newMember, primaryMemberRole, memberContextToken,
@@ -871,7 +878,7 @@ router.post("/", async (req, res) => {
       if (err.message === "identity-exists") {
         // Admins get the specific reason; parents get a generic message that reveals nothing.
         return res.status(409).json({
-          error: await getVerifiedAdmin(req) ? identityExistsError : genericIdentityError,
+          error: await getVerifiedOfficeStaff(req) ? identityExistsError : genericIdentityError,
           code: "identity-exists",
         });
       }
@@ -901,7 +908,7 @@ router.post("/", async (req, res) => {
 
 // PATCH /api/admin/students/bulk/status — bulk activate/deactivate
 router.patch("/bulk/status", async (req, res) => {
-  if (!await requireVerifiedAdmin(req, res)) return;
+  if (!await requireOfficeStaff(req, res)) return;
   try {
     const { codes, isActive } = req.body as { codes: string[]; isActive: boolean };
     if (!Array.isArray(codes) || codes.length === 0) {
@@ -927,7 +934,7 @@ router.patch("/bulk/status", async (req, res) => {
 
 // GET /api/admin/students/duplicates — find duplicate student profiles under same member
 router.get("/duplicates", async (req, res) => {
-  if (!await requireVerifiedAdmin(req, res)) return;
+  if (!await requireAdmin(req, res)) return;
   try {
     const rows = await db
       .select({
@@ -963,7 +970,7 @@ router.get("/duplicates", async (req, res) => {
 
 // POST /api/admin/students/merge — merge duplicate student records into one canonical record
 router.post("/merge", async (req, res) => {
-  if (!await requireVerifiedAdmin(req, res)) return;
+  if (!await requireAdmin(req, res)) return;
   try {
     const { canonicalCode, duplicateCodes } = req.body as { canonicalCode: string; duplicateCodes: string[] };
     if (!canonicalCode || !Array.isArray(duplicateCodes) || duplicateCodes.length === 0) {
@@ -1217,7 +1224,7 @@ async function currentRegistrationSummary(
 }
 
 async function publicOrAdminMemberAuthorized(req: Parameters<typeof verifyPublicMemberAccess>[0], memberId: number) {
-  const admin = await getVerifiedAdmin(req);
+  const admin = await getVerifiedOfficeStaff(req);
   return Boolean(admin) || await verifyPublicMemberAccess(req, memberId);
 }
 
@@ -1266,7 +1273,7 @@ router.post("/check-duplicate", async (req, res): Promise<void> => {
       res.json({ student: null, currentRegistration: null });
       return;
     }
-    const admin = await getVerifiedAdmin(req);
+    const admin = await getVerifiedOfficeStaff(req);
     const canReconcile = Boolean(admin) || await publicRegistrationWindowOpen();
     const currentRegistration = await currentRegistrationSummary(student.studentCode, memberNumber, canReconcile, Boolean(admin));
     // A student with no earlier registration or enrollment is still a new student (Bag & Supplies fee).
@@ -1362,7 +1369,7 @@ router.post("/:code/mark-paid", async (req, res): Promise<void> => {
     return;
   }
   try {
-    const admin = await getVerifiedAdmin(req);
+    const admin = await getVerifiedOfficeStaff(req);
     if (!admin) {
       res.status(401).json({ error: "An active admin session is required." });
       return;
@@ -1494,7 +1501,7 @@ router.get("/:code/current-registration", async (req, res): Promise<void> => {
       res.status(401).json({ error: "Member access could not be verified." });
       return;
     }
-    const admin = await getVerifiedAdmin(req);
+    const admin = await getVerifiedOfficeStaff(req);
     const canReconcile = Boolean(admin) || await publicRegistrationWindowOpen();
     const summary = await currentRegistrationSummary(req.params.code, memberId, canReconcile, Boolean(admin));
     if (!summary) {
@@ -1536,7 +1543,7 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
       res.status(401).json({ error: "Member access could not be verified." });
       return;
     }
-    const admin = await getVerifiedAdmin(req);
+    const admin = await getVerifiedOfficeStaff(req);
     if (!admin) {
       res.status(403).json({ error: "Subjects cannot be changed from the public site after registration. Please request changes through the Gurukul Administration." });
       return;
@@ -1816,7 +1823,7 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
 
   let admin;
   try {
-    admin = await getVerifiedAdmin(req);
+    admin = await getVerifiedOfficeStaff(req);
   } catch (err) {
     req.log.error({ err }, "Failed to verify admin session");
     res.status(500).json({ error: "Could not verify admin session." });
@@ -2148,7 +2155,7 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
 
 // PATCH /api/admin/students/:code — edit student details
 router.patch("/:code", async (req, res) => {
-  if (!await requireVerifiedAdmin(req, res)) return;
+  if (!await requireOfficeStaff(req, res)) return;
   try {
     const { code } = req.params;
     const {
@@ -2230,7 +2237,7 @@ router.patch("/:code", async (req, res) => {
 
 // PATCH /api/admin/students/:code/status — single activate/deactivate
 router.patch("/:code/status", async (req, res) => {
-  if (!await requireVerifiedAdmin(req, res)) return;
+  if (!await requireOfficeStaff(req, res)) return;
   try {
     const { isActive } = req.body as { isActive: boolean };
     const [existing] = await db
@@ -2254,7 +2261,7 @@ router.patch("/:code/status", async (req, res) => {
 });
 
 // Who received a payment: set when an admin marks it Paid, cleared when it is no longer Paid.
-function receivedStamp(admin: VerifiedAdmin, paymentStatus: string | undefined) {
+function receivedStamp(admin: VerifiedOfficeStaff, paymentStatus: string | undefined) {
   if (paymentStatus === undefined) return {};
   if (paymentStatus !== "Paid") return { receivedByAdminId: null, receivedByAdminName: null, receivedAt: null };
   return { receivedByAdminId: admin.id, receivedByAdminName: admin.name, receivedAt: new Date() };
@@ -2263,7 +2270,7 @@ function receivedStamp(admin: VerifiedAdmin, paymentStatus: string | undefined) 
 // PATCH /api/admin/students/payments/:enrollmentId — update payment details
 router.patch("/payments/:enrollmentId", async (req, res) => {
   if (!isSameOriginRequest(req)) return res.status(403).json({ error: "Request origin could not be verified." });
-  if (!await requireVerifiedAdmin(req, res)) return;
+  if (!await requireOfficeStaff(req, res)) return;
   try {
     const enrollmentId = parseInt(req.params.enrollmentId);
     if (isNaN(enrollmentId)) return res.status(400).json({ error: "Invalid enrollment ID" });
@@ -2295,7 +2302,7 @@ router.patch("/payments/:enrollmentId", async (req, res) => {
     if (Object.keys(updates).length === 0) {
       return res.status(400).json({ error: "No fields to update" });
     }
-    const admin = await getVerifiedAdmin(req);
+    const admin = await getVerifiedOfficeStaff(req);
     if (!admin) return res.status(401).json({ error: "An active admin session is required." });
     const stamp = receivedStamp(admin, paymentStatus);
 
@@ -2318,7 +2325,7 @@ router.patch("/payments/:enrollmentId", async (req, res) => {
 // PATCH /api/admin/students/fees/:feeId — (admin) record payment of a one-time student fee
 router.patch("/fees/:feeId", async (req, res) => {
   if (!isSameOriginRequest(req)) return res.status(403).json({ error: "Request origin could not be verified." });
-  if (!await requireVerifiedAdmin(req, res)) return;
+  if (!await requireOfficeStaff(req, res)) return;
   try {
     const feeId = parseInt(req.params.feeId);
     if (isNaN(feeId)) return res.status(400).json({ error: "Invalid fee id" });
@@ -2334,7 +2341,7 @@ router.patch("/fees/:feeId", async (req, res) => {
     if (paymentMethod !== undefined) updates.paymentMethod = paymentMethod || null;
     if (receiptId !== undefined) updates.receiptId = receiptId || null;
     if (paymentDate !== undefined) updates.paymentDate = paymentDate || null;
-    const admin = await getVerifiedAdmin(req);
+    const admin = await getVerifiedOfficeStaff(req);
     if (!admin) return res.status(401).json({ error: "An active admin session is required." });
     const stamp = receivedStamp(admin, paymentStatus);
     const [fee] = await db.update(studentFeesTable).set({ ...updates, ...stamp }).where(eq(studentFeesTable.id, feeId)).returning();
@@ -2363,7 +2370,7 @@ router.patch("/enrollments/:id/section", async (req, res): Promise<void> => {
 
   let admin;
   try {
-    admin = await getVerifiedAdmin(req);
+    admin = await getVerifiedOfficeStaff(req);
   } catch (err) {
     req.log.error({ err }, "Failed to verify admin session for section update");
     res.status(500).json({ error: "Could not verify admin session." });

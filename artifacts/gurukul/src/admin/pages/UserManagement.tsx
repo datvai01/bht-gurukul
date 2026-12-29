@@ -158,6 +158,7 @@ export default function UserManagement() {
       const digits = search.replace(/\D/g, "");
       const matchesSearch =
         a.name.toLowerCase().includes(q) ||
+        (a.email ?? "").toLowerCase().includes(q) ||
         (digits.length > 0 && (a.phone ?? "").includes(digits));
       const matchesRole   = filterRole   === "All" || a.role   === filterRole;
       const matchesStatus = filterStatus === "All" || a.status === filterStatus;
@@ -244,12 +245,8 @@ export default function UserManagement() {
       setFormError("Course Coordinators must be assigned to a specific course.");
       return;
     }
-    if (form.role === "course_coordinator" && !form.email.trim()) {
-      setFormError("Email is required for Course Coordinators — it links their admin account to their staff record.");
-      return;
-    }
-    if (form.role === "course_coordinator" && form.email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
-      setFormError("Please enter a valid email address.");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
+      setFormError("Enter a valid email address. The sign-in code is sent there.");
       return;
     }
 
@@ -259,7 +256,7 @@ export default function UserManagement() {
       if (editTarget) {
         await adminApi.adminUsers.update(editTarget.id, {
           name:             form.name.trim(),
-          email:            form.role === "course_coordinator" ? form.email.trim() : undefined,
+          email:            form.email.trim(),
           phone:            cleanPhone,
           role:             form.role,
           assignedCourseId: form.role === "course_coordinator" ? form.assignedCourseId : null,
@@ -270,7 +267,7 @@ export default function UserManagement() {
       } else {
         const result = await adminApi.adminUsers.create({
           name:             form.name.trim(),
-          email:            form.role === "course_coordinator" ? form.email.trim() : undefined,
+          email:            form.email.trim(),
           phone:            cleanPhone,
           role:             form.role,
           assignedCourseId: form.role === "course_coordinator" ? form.assignedCourseId : null,
@@ -498,8 +495,8 @@ export default function UserManagement() {
               </div>
             )}
             <form onSubmit={handleSubmit} className="space-y-4">
-              {/* Row 1: Name | Phone | Role */}
-              <div className="grid sm:grid-cols-3 gap-4">
+              {/* Row 1: Name | Phone | Email | Role */}
+              <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-4">
                 <div className="space-y-1.5">
                   <Label className="text-xs font-medium">Full Name <span className="text-red-500">*</span></Label>
                   <Input
@@ -526,6 +523,22 @@ export default function UserManagement() {
                   />
                 </div>
                 <div className="space-y-1.5">
+                  <Label htmlFor="admin-email" className="text-xs font-medium">
+                    Email <span className="text-red-500">*</span>
+                    <span className="font-normal text-muted-foreground ml-1">(gets the sign-in code)</span>
+                  </Label>
+                  <Input
+                    id="admin-email"
+                    value={form.email}
+                    onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
+                    placeholder="name@example.com"
+                    type="email"
+                    required
+                    className="h-9 text-sm"
+                    data-testid="input-admin-email"
+                  />
+                </div>
+                <div className="space-y-1.5">
                   <Label className="text-xs font-medium">Role <span className="text-red-500">*</span></Label>
                   <select
                     value={form.role}
@@ -544,24 +557,10 @@ export default function UserManagement() {
                 </div>
               </div>
 
-              {/* Email + Course + Curriculum Year — visible only for Course Coordinator */}
+              {/* Course + Curriculum Year — visible only for Course Coordinator */}
               {form.role === "course_coordinator" && (
                 <>
-                  <div className="grid sm:grid-cols-3 gap-4">
-                    <div className="space-y-1.5">
-                      <Label className="text-xs font-medium">
-                        Email <span className="text-red-500">*</span>
-                        <span className="font-normal text-muted-foreground ml-1">(links to staff record)</span>
-                      </Label>
-                      <Input
-                        value={form.email}
-                        onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
-                        placeholder="coordinator@example.com"
-                        type="email"
-                        required
-                        className="h-9 text-sm"
-                      />
-                    </div>
+                  <div className="grid sm:grid-cols-2 gap-4">
                     <div className="space-y-1.5">
                       <Label className="text-xs font-medium">
                         Curriculum Year <span className="text-red-500">*</span>
@@ -671,6 +670,9 @@ export default function UserManagement() {
                           <div>
                             <span className="font-medium text-secondary">{a.name}</span>
                             {isSelf && <span className="ml-2 text-xs px-1.5 py-0.5 rounded-full bg-green-100 text-green-700">You</span>}
+                            {a.email
+                              ? <p className="text-xs text-muted-foreground mt-0.5">{a.email}</p>
+                              : <p className="text-xs text-orange-600 mt-0.5">No email: cannot sign in. Click Edit to add one.</p>}
                           </div>
                         </div>
                       </td>
@@ -859,12 +861,12 @@ export default function UserManagement() {
                     ["Course Management",   true,  true,  false, false, false],
                     ["Staff Management",    true,  true,  false, false, false],
                     ["Inventory",           true,  true,  false, false, false],
-                    ["Communication Hub",   true,  true,  false, true,  true ],
+                    ["Communication Hub",   true,  true,  false, true,  false],
                     ["Calendar",            true,  true,  false, false, false],
                     ["Courses & Classes",   false, true,  false, true,  true ],
                     ["Attendance",          false, true,  false, true,  true ],
                     ["Course Documents",    false, true,  false, true,  true ],
-                    ["Weekly Updates",      false, true,  false, true,  true ],
+                    ["Weekly Updates",      false, true,  false, true,  false],
                     ["User Management",     true,  false, false, false, false],
                     ["Audit Log",           true,  false, false, false, false],
                     ["Settings",            true,  true,  false, true,  true ],
@@ -882,7 +884,7 @@ export default function UserManagement() {
               </table>
             </div>
             <div className="px-6 py-3 border-t border-border bg-gray-50">
-              <p className="text-xs text-muted-foreground">Super Admin has full access to all modules and cannot be restricted.</p>
+              <p className="text-xs text-muted-foreground">Super Admin has full access to all modules and cannot be restricted. Operations Managers can add and edit students and members and record payments; deleting, merging, bulk updates and bulk email are for admins.</p>
             </div>
             <div className="px-6 py-3 border-t border-border flex justify-end">
               <Button variant="outline" size="sm" onClick={() => setShowPerms(false)}>Close</Button>

@@ -15,7 +15,7 @@ import {
   createVerifiedMemberContextToken,
 } from "../../lib/member-context";
 import { isValidMemberEmail, normalizeMemberPhone } from "../../lib/member-phone";
-import { getVerifiedAdmin, isSameOriginRequest } from "../../lib/admin-session";
+import { getVerifiedOfficeStaff, isSameOriginRequest } from "../../lib/admin-session";
 import { staffOf } from "../../lib/staff-session";
 import {
   hasIdentityCollision,
@@ -164,16 +164,16 @@ async function authorizeMemberMutation(
     res.status(403).json({ error: "A same-origin request is required." });
     return false;
   }
-  if (await getVerifiedAdmin(req) || await verifyPublicMemberAccess(req, memberId)) return true;
+  if (await getVerifiedOfficeStaff(req) || await verifyPublicMemberAccess(req, memberId)) return true;
   res.status(403).json({ error: "Verify member access before changing this member record." });
   return false;
 }
 
-async function requireVerifiedAdmin(
+async function requireOfficeStaff(
   req: Request,
   res: Response,
 ): Promise<boolean> {
-  if (await getVerifiedAdmin(req)) return true;
+  if (await getVerifiedOfficeStaff(req)) return true;
   res.status(403).json({ error: "A verified administrator session is required." });
   return false;
 }
@@ -191,7 +191,7 @@ const expiringMembership = sql`(${activeMembership} AND ${membershipEndYear} = $
 // GET /api/admin/members — list all members with search, filter, pagination
 router.get("/", async (req, res) => {
   try {
-    if (!await requireVerifiedAdmin(req, res)) return;
+    if (!await requireOfficeStaff(req, res)) return;
     const {
       q        = "",
       employer = "",
@@ -364,7 +364,7 @@ router.get("/:id", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) return res.status(400).json({ error: "Invalid member id" });
-    if (!await getVerifiedAdmin(req)) {
+    if (!await getVerifiedOfficeStaff(req)) {
       return res.status(403).json({ error: "A verified administrator session is required." });
     }
 
@@ -694,8 +694,8 @@ router.post("/lookup", async (req, res) => {
     if (!digitsOnly) {
       return res.status(400).json({ error: "A valid 10-digit phone number is required." });
     }
-    const verifiedAdmin = await getVerifiedAdmin(req);
-    if (!verifiedAdmin && getVerifiedPublicPhone(req) !== digitsOnly) {
+    const officeStaff = await getVerifiedOfficeStaff(req);
+    if (!officeStaff && getVerifiedPublicPhone(req) !== digitsOnly) {
       return res.status(403).json({ error: "Verify this phone number before looking up member details." });
     }
     const sessionSecret = process.env.SESSION_SECRET;
@@ -703,7 +703,7 @@ router.post("/lookup", async (req, res) => {
       return res.status(500).json({ error: "Member context signing is unavailable because server configuration is incomplete." });
     }
 
-    const identity = verifiedAdmin ? null : getVerifiedPublicIdentity(req);
+    const identity = officeStaff ? null : getVerifiedPublicIdentity(req);
     const matches = await db
       .select()
       .from(membersTable)
@@ -716,7 +716,7 @@ router.post("/lookup", async (req, res) => {
     }
     const member = matches[0];
     if (!member) return res.status(404).json({ error: "No member found with that phone number." });
-    if (!verifiedAdmin && !await verifyPublicMemberAccess(req, member.id)) {
+    if (!officeStaff && !await verifyPublicMemberAccess(req, member.id)) {
       return res.status(403).json({ error: "Verify this member's current phone number before looking up details." });
     }
 
@@ -779,7 +779,7 @@ router.post("/", async (req, res) => {
     if (!isSameOriginRequest(req)) {
       return res.status(403).json({ error: "A same-origin request is required." });
     }
-    if (!await requireVerifiedAdmin(req, res)) return;
+    if (!await requireOfficeStaff(req, res)) return;
     const body = (req.body ?? {}) as MemberInput & { isExistingMember?: boolean; policyAgreed?: boolean };
     const { tiers } = await loadFeeContext();
     const { values, errors } = checkMemberInput(body, { existing: null, tiers });
@@ -830,7 +830,7 @@ router.put("/:id", async (req, res) => {
     if (!isSameOriginRequest(req)) {
       return res.status(403).json({ error: "A same-origin request is required." });
     }
-    if (!await requireVerifiedAdmin(req, res)) return;
+    if (!await requireOfficeStaff(req, res)) return;
     const body = (req.body ?? {}) as MemberInput & { isExistingMember?: boolean; policyAgreed?: boolean };
     const { tiers } = await loadFeeContext();
     const [current] = await db.select().from(membersTable).where(eq(membersTable.id, id)).limit(1);
@@ -882,7 +882,7 @@ router.patch("/:id/validate", async (req, res) => {
     if (!isSameOriginRequest(req)) {
       return res.status(403).json({ error: "A same-origin request is required." });
     }
-    if (!await requireVerifiedAdmin(req, res)) return;
+    if (!await requireOfficeStaff(req, res)) return;
 
     const {
       idCardTypeSeen,
@@ -968,8 +968,8 @@ router.patch("/:id/renew", async (req, res) => {
       paymentDate?:   string;
       notes?:         string;
     };
-    const verifiedAdmin = await getVerifiedAdmin(req);
-    if (!verifiedAdmin &&
+    const officeStaff = await getVerifiedOfficeStaff(req);
+    if (!officeStaff &&
         [amountPaid, amountDue, paymentStatus, paymentMethod, receiptId, notes, paymentDate]
           .some(value => value !== undefined)) {
       return res.status(403).json({ error: "Only an administrator can update membership payment details." });
@@ -1061,7 +1061,7 @@ router.get("/:id/membership-payment", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) return res.status(400).json({ error: "Invalid member id" });
-    if (!await getVerifiedAdmin(req) && !await verifyPublicMemberAccess(req, id)) {
+    if (!await getVerifiedOfficeStaff(req) && !await verifyPublicMemberAccess(req, id)) {
       return res.status(403).json({ error: "Verify member access before viewing membership payment details." });
     }
 
@@ -1085,7 +1085,7 @@ router.post("/:id/membership-payment", async (req, res) => {
     const id = parseInt(req.params.id);
     if (isNaN(id)) return res.status(400).json({ error: "Invalid member id" });
     if (!isSameOriginRequest(req)) return res.status(403).json({ error: "A same-origin request is required." });
-    if (!await requireVerifiedAdmin(req, res)) return;
+    if (!await requireOfficeStaff(req, res)) return;
 
     const {
       membershipYear,
@@ -1194,12 +1194,12 @@ router.patch("/:id", async (req, res) => {
     if (isNaN(id)) return res.status(400).json({ error: "Invalid member id" });
     if (!await authorizeMemberMutation(req, res, id)) return;
     const { policyAgreed, membershipYear, address } = req.body as { policyAgreed?: boolean; membershipYear?: number; address?: string };
-    const verifiedAdmin = await getVerifiedAdmin(req);
-    if (!verifiedAdmin && (membershipYear !== undefined || (policyAgreed !== undefined && policyAgreed !== true))) {
+    const officeStaff = await getVerifiedOfficeStaff(req);
+    if (!officeStaff && (membershipYear !== undefined || (policyAgreed !== undefined && policyAgreed !== true))) {
       return res.status(403).json({ error: "Only an administrator can change the membership year or revoke policy agreement." });
     }
-    const identity = verifiedAdmin ? null : getVerifiedPublicIdentity(req);
-    if (!verifiedAdmin && !identity) {
+    const identity = officeStaff ? null : getVerifiedPublicIdentity(req);
+    if (!officeStaff && !identity) {
       return res.status(403).json({ error: "Verify member access before changing this member record." });
     }
 
@@ -1219,7 +1219,7 @@ router.patch("/:id", async (req, res) => {
       .set(updateData)
       .where(and(
         eq(membersTable.id, id),
-        verifiedAdmin ? sql`TRUE` : sql`
+        officeStaff ? sql`TRUE` : sql`
           REGEXP_REPLACE(COALESCE(${membersTable.phone}, ''), '[^0-9]', '', 'g') = ${identity!.phone}
           AND LOWER(TRIM(COALESCE(${membersTable.email}, ''))) = ${identity!.email}
         `,
@@ -1239,8 +1239,8 @@ router.get("/:id/students", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     if (isNaN(id)) return res.status(400).json({ error: "Invalid member id" });
-    const verifiedAdmin = await getVerifiedAdmin(req);
-    if (!verifiedAdmin && !await verifyPublicMemberAccess(req, id)) {
+    const officeStaff = await getVerifiedOfficeStaff(req);
+    if (!officeStaff && !await verifyPublicMemberAccess(req, id)) {
       return res.status(403).json({ error: "Verify member access before viewing linked students." });
     }
 

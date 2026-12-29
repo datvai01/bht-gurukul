@@ -344,7 +344,7 @@ type SubjectDraft = {
 function RegisteredSubjectsEditor({ student, onSaved }: { student: Student; onSaved: () => void }) {
   const { user } = useAuth();
   const { courseFee } = usePortalSettings();
-  const canManageSubjects = user?.role === "admin";
+  const canManageSubjects = user ? canAccess(user.role, "students") : false;
   const enrolledRows = student.enrollments.filter(e => e.enrollStatus.trim().toLowerCase() === "enrolled");
   const [meta, setMeta] = useState<Meta | null>(null);
   const [metaError, setMetaError] = useState("");
@@ -1337,9 +1337,10 @@ type SortKey = "id" | "name" | "grade" | "primaryCourse" | "totalPaid" | "worstP
 
 export default function Students() {
   const { user } = useAuth();
-  const isAdmin = user ? canAccess(user.role, "dashboard") : false;
+  const canRegister = user ? canAccess(user.role, "registration") : false;
+  // Deleting, merging, linking old records and bulk email are for admins (lib/admin-access.ts).
+  const isAdmin = user?.role === "admin";
   // Email goes out only with an admin or super admin session (checked again on the server).
-  const canEmail = user?.role === "admin";
   const [emailStudentIds, setEmailStudentIds] = useState<number[] | null>(null);
   const { activeYearsListLong } = usePortalSettings();
 
@@ -1399,8 +1400,9 @@ export default function Students() {
   }, []);
 
   const loadUnlinkedCount = useCallback(() => {
+    if (!isAdmin) return;
     adminApi.students.unlinkedCount().then(r => setUnlinkedCount(r.unlinkedCount ?? 0)).catch(() => {});
-  }, []);
+  }, [isAdmin]);
 
   async function runBackfill() {
     setBackfilling(true);
@@ -1605,11 +1607,13 @@ export default function Students() {
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {canRegister && (
+            <Button onClick={() => setShowRegister(true)} size="sm" className="gap-1.5 rounded-xl text-xs h-9">
+              <UserPlus className="w-3.5 h-3.5" /> Register
+            </Button>
+          )}
           {isAdmin && (
             <>
-              <Button onClick={() => setShowRegister(true)} size="sm" className="gap-1.5 rounded-xl text-xs h-9">
-                <UserPlus className="w-3.5 h-3.5" /> Register
-              </Button>
               <Button
                 variant="outline" size="sm"
                 onClick={() => { setShowDuplicates(true); loadDuplicates(); }}
@@ -1631,7 +1635,7 @@ export default function Students() {
               )}
             </>
           )}
-          {canEmail && (
+          {isAdmin && (
             <Button
               variant="outline" size="sm"
               onClick={openSendEmail}
@@ -1857,7 +1861,7 @@ export default function Students() {
                     ) : (
                       <>
                         No students registered yet.
-                        {isAdmin && <> <button onClick={() => setShowRegister(true)} className="text-primary hover:underline ml-1">Register one?</button></>}
+                        {canRegister && <> <button onClick={() => setShowRegister(true)} className="text-primary hover:underline ml-1">Register one?</button></>}
                       </>
                     )}
                   </td>
