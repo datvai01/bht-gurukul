@@ -11,9 +11,10 @@ import {
 } from "lucide-react";
 import { RegistrationQRCard } from "@/admin/components/RegistrationQRCard";
 import { EmailSettingsCard } from "@/admin/components/EmailSettingsCard";
+import { MembershipFeesCard } from "@/admin/components/members/MembershipFeesCard";
 import { usePortalSettings, longToShort, shortToLong } from "../contexts/PortalSettingsContext";
 import { useAuth } from "../AuthContext";
-import { changeAdminPin, changePin } from "../auth";
+import { changePin } from "../auth";
 import { adminApi } from "@/lib/adminApi";
 import { invalidateSiteContentCache } from "@/hooks/useSiteContent";
 
@@ -90,9 +91,9 @@ export default function Settings() {
   // ── Change Password (super admin) ──
   const [newPassword,    setNewPassword]    = useState("");
   const [confirmPassword,setConfirmPassword]= useState("");
-  const [overridePin,    setOverridePin]    = useState("");
+  const [currentPassword,    setCurrentPassword]    = useState("");
   const [showNewPw,      setShowNewPw]      = useState(false);
-  const [showOverridePw, setShowOverridePw] = useState(false);
+  const [showCurrentPw, setShowCurrentPw] = useState(false);
   const [pwSaving,       setPwSaving]       = useState(false);
   const [pwSaved,        setPwSaved]        = useState(false);
   const [pwError,        setPwError]        = useState<string | null>(null);
@@ -100,18 +101,18 @@ export default function Settings() {
   async function savePasswordChange(e: React.FormEvent) {
     e.preventDefault();
     setPwError(null);
-    if (newPassword.length < 8)             { setPwError("New password must be at least 8 characters."); return; }
+    if (newPassword.length < 12)            { setPwError("New password must be at least 12 characters."); return; }
     if (newPassword !== confirmPassword)    { setPwError("Passwords do not match."); return; }
-    if (!overridePin.trim())                { setPwError("Security PIN is required."); return; }
+    if (!currentPassword.trim())                { setPwError("Enter your current password."); return; }
     setPwSaving(true);
     try {
-      await adminApi.adminUsers.changeSuperAdminPassword(overridePin.trim(), newPassword);
+      await adminApi.adminUsers.changeSuperAdminPassword(currentPassword, newPassword);
       markPinChanged();
       setPwSaved(true);
-      setNewPassword(""); setConfirmPassword(""); setOverridePin("");
+      setNewPassword(""); setConfirmPassword(""); setCurrentPassword("");
       setTimeout(() => setPwSaved(false), 3000);
     } catch (err: any) {
-      setPwError(err?.message ?? "Failed to change password. Check your security PIN.");
+      setPwError(err?.message ?? "Failed to change password.");
     } finally {
       setPwSaving(false);
     }
@@ -125,7 +126,6 @@ export default function Settings() {
   const [stripePubKey,    setStripePubKey]    = useState("");
   const [stripeSecretKey, setStripeSecretKey] = useState("");
   const [stripeSecretConfigured, setStripeSecretConfigured] = useState(false);
-  const [stripeMemberFee, setStripeMemberFee] = useState("150");
   const [stripeCourseFee, setStripeCourseFee] = useState("35");
   const [bagSuppliesFee,  setBagSuppliesFee]  = useState("11");
   const [showSecret,      setShowSecret]      = useState(false);
@@ -278,7 +278,6 @@ export default function Settings() {
         setStripePubKey(s.stripe_publishable_key ?? "");
         setStripeSecretKey("");
         setStripeSecretConfigured(s.stripe_secret_key_configured === "true");
-        setStripeMemberFee(s.stripe_membership_fee ?? "150");
         setStripeCourseFee(s.stripe_course_fee ?? "35");
         setBagSuppliesFee(s.bag_supplies_fee ?? "11");
       })
@@ -293,7 +292,6 @@ export default function Settings() {
       const newSecret = stripeSecretKey.trim();
       await adminApi.settings.saveAll({
         stripe_publishable_key: stripePubKey.trim(),
-        stripe_membership_fee:  stripeMemberFee.trim(),
         stripe_course_fee:      stripeCourseFee.trim(),
         bag_supplies_fee:       bagSuppliesFee.trim(),
         // The stored secret is never sent to the browser; only send one when the admin typed a new key.
@@ -317,16 +315,9 @@ export default function Settings() {
     setPinError(null);
     if (!/^\d{4}$/.test(newPin)) { setPinError("New PIN must be exactly 4 digits."); return; }
     if (newPin !== confirmPin)   { setPinError("New PIN and confirmation do not match."); return; }
-    if (!user?.phone)            { setPinError("No phone number found on your account."); return; }
     setPinSaving(true);
     try {
-      if (user.isSuperAdmin) {
-        await changeAdminPin(user.phone, currentPin, newPin);
-      } else if (user.role === "admin") {
-        await changeAdminPin(user.phone, currentPin, newPin);
-      } else {
-        await changePin(user.phone, currentPin, newPin);
-      }
+      await changePin(currentPin, newPin);
       markPinChanged();
       setPinSaved(true);
       setCurrentPin(""); setNewPin(""); setConfirmPin("");
@@ -758,7 +749,7 @@ export default function Settings() {
                 {sectionIcon("bg-blue-100", "text-blue-600", <Lock className="w-4 h-4" />)}
                 <div>
                   <h3 className="font-bold text-secondary">Change Password</h3>
-                  <p className="text-xs text-muted-foreground">Requires your system security PIN to confirm.</p>
+                  <p className="text-xs text-muted-foreground">Requires your current password to confirm.</p>
                 </div>
               </div>
 
@@ -770,7 +761,7 @@ export default function Settings() {
                     <div className="relative">
                       <Input
                         type={showNewPw ? "text" : "password"}
-                        placeholder="Min. 8 characters"
+                        placeholder="Min. 12 characters"
                         value={newPassword}
                         onChange={e => setNewPassword(e.target.value)}
                         required
@@ -798,28 +789,28 @@ export default function Settings() {
                   </div>
                 </div>
 
-                {/* Security PIN */}
+                {/* Current password */}
                 <div className="border-t border-border pt-4 space-y-1.5">
                   <Label>
-                    Security PIN
+                    Current Password
                     <span className="ml-1.5 text-xs text-muted-foreground font-normal">— required to authorise this change</span>
                   </Label>
                   <div className="relative max-w-xs">
                     <Input
-                      type={showOverridePw ? "text" : "password"}
-                      inputMode="numeric"
-                      placeholder="Enter security PIN"
-                      value={overridePin}
-                      onChange={e => setOverridePin(e.target.value)}
+                      type={showCurrentPw ? "text" : "password"}
+                      autoComplete="current-password"
+                      placeholder="Enter current password"
+                      value={currentPassword}
+                      onChange={e => setCurrentPassword(e.target.value)}
                       required
                       className="rounded-xl pr-10"
                     />
                     <button
                       type="button"
-                      onClick={() => setShowOverridePw(v => !v)}
+                      onClick={() => setShowCurrentPw(v => !v)}
                       className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-secondary"
                     >
-                      {showOverridePw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                      {showCurrentPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
                 </div>
@@ -848,14 +839,15 @@ export default function Settings() {
       {/* ══════════════════════════════════════════════
           TAB: PAYMENTS  (Fees + Stripe keys)
       ══════════════════════════════════════════════ */}
+      {isAdmin && activeTab === "payments" && <MembershipFeesCard />}
       {isAdmin && activeTab === "payments" && (
         <div className={card}>
           <div className="flex items-center gap-3">
             {sectionIcon("bg-violet-100", "text-violet-600", <CreditCard className="w-4 h-4" />)}
             <div>
-              <h3 className="font-bold text-secondary">Payment Gateway — Stripe</h3>
+              <h3 className="font-bold text-secondary">Course Fees and Stripe</h3>
               <p className="text-xs text-muted-foreground">
-                Fee amounts and Stripe API keys. Get your keys from{" "}
+                Course and supplies fees, and Stripe API keys. Get your keys from{" "}
                 <a href="https://dashboard.stripe.com/apikeys" target="_blank" rel="noopener noreferrer" className="text-primary hover:underline">
                   dashboard.stripe.com/apikeys
                 </a>.
@@ -873,17 +865,6 @@ export default function Settings() {
               <div>
                 <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wide mb-3">Fee Configuration</p>
                 <div className="grid sm:grid-cols-2 gap-4">
-                  <div className="space-y-1.5">
-                    <Label>Annual Membership Fee ($)</Label>
-                    <Input
-                      type="number"
-                      min={0}
-                      value={stripeMemberFee}
-                      onChange={e => setStripeMemberFee(e.target.value)}
-                      className="rounded-xl"
-                    />
-                    <p className="text-xs text-muted-foreground">Charged once per family per year.</p>
-                  </div>
                   <div className="space-y-1.5">
                     <Label>Course Enrollment Fee ($)</Label>
                     <Input

@@ -18,12 +18,14 @@ The app runs as one Node.js process: the Express API also serves the built websi
 | `DATABASE_URL` | `postgres://USER:PASSWORD@SERVER.postgres.database.azure.com:5432/gurukul?sslmode=require` |
 | `SESSION_SECRET` | A long random value (for example `openssl rand -hex 32`). Keep it secret; changing it signs everyone out. |
 | `PORT` | Set automatically by App Service. |
+| `TRUST_PROXY_HOPS` | `1` on App Service (`2` if Front Door or Application Gateway is in front of it). Needed to limit how many verification codes one visitor can request; without it that limit is off and the API logs a warning at startup. |
 | `SUPER_ADMIN_INITIAL_PASSWORD` | Initial super admin password (12+ characters). Used only when the account does not exist yet. |
 | `MEMBER_EMAIL_PROVIDER` | `smtp` |
 | `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Mail server for verification codes (for example Azure Communication Services SMTP, or Gmail with an app password). |
 
 The same email settings are used for **Send Email** on Student and Member Management, which sends one
-message per recipient; make sure the SMTP account's sending limits suit your number of families.
+message per recipient; make sure the SMTP account's sending limits suit your number of families. Sign-in and
+registration codes use the same account, so a mailbox with a small daily limit can stop people signing in.
 
 Do **not** set `SEED_DEMO_DATA` in production. The `gmail`/`resend` providers use Replit connectors
 and do not work on Azure; use `smtp`.
@@ -58,15 +60,16 @@ SUPER_ADMIN_INITIAL_PASSWORD='…' pnpm --filter @workspace/scripts run bootstra
 
 1. Log in at `/admin` as `admin@gurukul.org` and change the password. Admin sign-in emails a
    6-digit code; the super admin's code always goes to **vaibhavdatta@gmail.com**. The very first
-   sign-in therefore needs the `SMTP_*` environment variables above to work. Every admin you add
-   needs a valid email address to sign in. Admin sessions last 2 hours.
+   sign-in therefore needs the `SMTP_*` environment variables above to work. Every admin, teacher
+   and assistant needs a valid email address to sign in, because each sign-in emails a code. Sessions last 2 hours for admins and teachers. Change the
+   password under **Settings → Account**; it asks for the current password (12+ characters for the new one).
 2. **Settings → Email** (super admin only): optionally enter the SMTP server, username, password
    and sender email/name there. When enabled, these settings are used for all email instead of the
    `SMTP_*` variables; the password is stored encrypted with `SESSION_SECRET` (changing
    `SESSION_SECRET` means re-entering it). Use **Send Test Email** to check delivery.
 3. **Settings:** registration curriculum year, registration open/close dates, session start/end
-   dates, annual membership fee, Bag & Supplies fee (defaults to $11.00), and Stripe keys for
-   online payment.
+   dates, Bag & Supplies fee (defaults to $11.00), and Stripe keys for online payment. Under
+   **Payments → Membership Types and Fees**, set each type's fee and choose the one new members pay.
 4. **Course Management:** set each course's fee and confirm its class timing. Courses without a
    fee cannot be selected by parents.
 5. Create sections and add teachers and staff as needed.

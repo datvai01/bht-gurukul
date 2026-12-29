@@ -4,6 +4,7 @@ import { portalSettingsTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
 import { writeAudit } from "../../lib/audit";
 import { getVerifiedAdmin, isSameOriginRequest } from "../../lib/admin-session";
+import { REGISTRATION_TIER_KEY } from "../../lib/membership-fees";
 
 const router: IRouter = Router();
 
@@ -115,6 +116,10 @@ router.put("/", async (req, res) => {
   }
 
   for (const [k, v] of Object.entries(updates)) {
+    if (k === REGISTRATION_TIER_KEY) {
+      res.status(400).json({ error: "Change the registration membership type under Membership Types and Fees." });
+      return;
+    }
     if (typeof v !== "string") {
       res.status(400).json({ error: `Setting "${k}" must be a string.` });
       return;

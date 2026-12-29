@@ -2,6 +2,7 @@ import { Router } from "express";
 import { db } from "@workspace/db";
 import { parentNotificationsTable, teachersTable, teacherAssignmentsTable } from "@workspace/db/schema";
 import { eq, desc, isNull, or, inArray } from "drizzle-orm";
+import { staffOf } from "../../lib/staff-session";
 
 const router = Router();
 
@@ -21,8 +22,8 @@ async function getTeacherCourseIds(email: string): Promise<number[] | null> {
 
 // GET /api/admin/notifications
 router.get("/", async (req, res) => {
-  const role  = req.headers["x-user-role"]  as string | undefined;
-  const email = req.headers["x-user-email"] as string | undefined;
+  const role  = staffOf(req)?.role;
+  const email = staffOf(req)?.email;
 
   let courseIds: number[] | undefined;
   if ((role === "teacher" || role === "assistant") && email) {

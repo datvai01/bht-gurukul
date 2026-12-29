@@ -10,14 +10,14 @@ export interface AuthUser {
   pinChanged?:       boolean;
   initials:          string;
   assignedCourseId?: number | null;
-  // Admin sessions end at this time (ISO string); teacher logins have no server session.
+  // The signed-in session ends at this time (ISO string).
   sessionExpiresAt?: string;
 }
 
-// Admin sign-in has two steps: the password or PIN, then a code emailed to the admin.
-export type LoginResult =
-  | { status: "signed-in"; user: AuthUser }
-  | { status: "code-sent"; maskedEmail: string };
+// Sign-in has two steps for everyone: the password or PIN, then an emailed code. The account kind
+// says which endpoint checks the code.
+export type AccountKind = "admin" | "portal";
+export type LoginResult = { kind: AccountKind; maskedEmail: string };
 
 const AUTH_KEY = "gurukul_admin_auth_v2";
 
@@ -27,10 +27,10 @@ function saveUser(user: AuthUser) {
 
 // ── Unified login ─────────────────────────────────────────────────────────────
 // Order of checks:
-//   1. Try admin login (super admin or regular admin via adminUsersTable). A correct password or
-//      PIN emails a sign-in code; verifyAdminCode() completes the sign-in.
+//   1. Try admin login (super admin or regular admin via adminUsersTable)
 //   2. If the admin login rejects the credential AND it is a 10-digit phone, fall back to
 //      teacher/assistant login via portalUsersTable
+// A correct password or PIN emails a sign-in code; verifyLoginCode() completes the sign-in.
 export async function adminLogin(credential: string, secret: string): Promise<LoginResult> {
   const clean = credential.replace(/\D/g, "");
   const isPhone = /^\d{10}$/.test(clean);
@@ -45,12 +45,12 @@ export async function adminLogin(credential: string, secret: string): Promise<Lo
 
   if (adminRes.ok) {
     const data = await adminRes.json();
-    return { status: "code-sent", maskedEmail: data.maskedEmail };
+    return { kind: "admin", maskedEmail: data.maskedEmail };
   }
 
   // Step 2 — Fall back to teacher / assistant login only when no admin matched the credentials
   if (isPhone && adminRes.status === 401) {
-    return { status: "signed-in", user: await pinLogin(clean, secret) };
+    return { kind: "portal", maskedEmail: await requestPinLogin(clean, secret) };
   }
 
   // Surface the admin login error
@@ -58,9 +58,22 @@ export async function adminLogin(credential: string, secret: string): Promise<Lo
   throw new Error(body.error ?? "Login failed.");
 }
 
-// ── Emailed sign-in code for admins ───────────────────────────────────────────
-export async function verifyAdminCode(code: string): Promise<AuthUser> {
-  const res = await fetch("/api/auth/admin-login/verify", {
+// ── PIN step for teachers / assistants: emails the code and returns the masked address ──
+async function requestPinLogin(phone: string, pin: string): Promise<string> {
+  const res = await fetch("/api/auth/pin-login", {
+    method:  "POST",
+    headers: { "Content-Type": "application/json" },
+    body:    JSON.stringify({ phone, pin }),
+    credentials: "same-origin",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error ?? "Login failed.");
+  return data.maskedEmail;
+}
+
+// ── Emailed sign-in code ──────────────────────────────────────────────────────
+export async function verifyLoginCode(kind: AccountKind, code: string): Promise<AuthUser> {
+  const res = await fetch(kind === "admin" ? "/api/auth/admin-login/verify" : "/api/auth/pin-login/verify", {
     method:  "POST",
     headers: { "Content-Type": "application/json" },
     body:    JSON.stringify({ code: code.trim() }),
@@ -88,50 +101,14 @@ export async function verifyAdminCode(code: string): Promise<AuthUser> {
   return user;
 }
 
-// ── PIN-based login for teachers / assistants ──────────────────────────────────
-export async function pinLogin(phone: string, pin: string): Promise<AuthUser> {
-  const res = await fetch("/api/auth/pin-login", {
-    method:  "POST",
-    headers: { "Content-Type": "application/json" },
-    body:    JSON.stringify({ phone, pin }),
-  });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.error ?? "Login failed.");
-  }
-  const data = await res.json();
-  const user: AuthUser = {
-    id:          data.id,
-    phone:       data.phone,
-    email:       data.email || undefined,
-    displayName: data.name,
-    role:        data.role as UserRole,
-    pinChanged:  data.pinChanged ?? false,
-    initials:    data.initials,
-  };
-  saveUser(user);
-  return user;
-}
-
-// ── PIN change for regular admins (adminUsersTable) ───────────────────────────
-export async function changeAdminPin(phone: string, currentPin: string, newPin: string): Promise<void> {
-  const res = await fetch("/api/auth/change-admin-pin", {
-    method:  "POST",
-    headers: { "Content-Type": "application/json" },
-    body:    JSON.stringify({ phone, currentPin, newPin }),
-  });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.error ?? "Failed to change PIN.");
-  }
-}
-
-// ── PIN change for teachers / assistants (portalUsersTable) ──────────────────
-export async function changePin(phone: string, currentPin: string, newPin: string): Promise<void> {
+// ── Change my own PIN ─────────────────────────────────────────────────────────
+// The server takes the account from the session cookie.
+export async function changePin(currentPin: string, newPin: string): Promise<void> {
   const res = await fetch("/api/auth/change-pin", {
     method:  "POST",
     headers: { "Content-Type": "application/json" },
-    body:    JSON.stringify({ phone, currentPin, newPin }),
+    body:    JSON.stringify({ currentPin, newPin }),
+    credentials: "same-origin",
   });
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
@@ -152,8 +129,8 @@ export function getAuthUser(): AuthUser | null {
   if (raw) {
     try {
       const user = JSON.parse(raw) as AuthUser;
-      // An admin whose two-hour session has ended must sign in again.
-      if (isSessionExpired(user)) {
+      // A login whose two-hour session has ended, or that never had one, must sign in again.
+      if (!user.sessionExpiresAt || isSessionExpired(user)) {
         localStorage.removeItem(AUTH_KEY);
         return null;
       }
@@ -183,7 +160,3 @@ export function updateStoredUser(patch: Partial<AuthUser>) {
 export function isAdminAuthenticated(): boolean {
   return getAuthUser() !== null;
 }
-
-export const DEMO_CREDENTIALS = [
-  { credential: "admin@gurukul.org", secret: "JaiHanuman2026$", role: "Super Admin", hint: "Email + Password" },
-];

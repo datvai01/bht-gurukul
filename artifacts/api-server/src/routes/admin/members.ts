@@ -1,23 +1,23 @@
 import { Router, type IRouter, type Request, type Response } from "express";
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { db } from "@workspace/db";
-import { membersTable, studentsTable, membershipPaymentsTable, portalSettingsTable, memberAccessChallengesTable } from "@workspace/db/schema";
+import { membersTable, studentsTable, membershipPaymentsTable, memberAccessChallengesTable } from "@workspace/db/schema";
 import { or, eq, ilike, asc, desc, sql, and, count } from "drizzle-orm";
 import { writeAudit } from "../../lib/audit";
-import { logger } from "../../lib/logger";
 import { sendVerificationEmail } from "../../lib/verification-email";
 import { isCompleteAddress } from "../../lib/address";
 import { templeYear } from "../../lib/membership";
 import { pgErrorInfo } from "../../lib/pg-error";
-import { configuredFee, extendMembershipThrough } from "../../lib/registration-balance";
-import { isValidMemberNamePart, memberNameParts } from "../../lib/member-name";
+import { extendMembershipThrough } from "../../lib/registration-balance";
+import { annualFeeForMember, LIFETIME_YEAR, loadFeeContext, suggestedFeeForMember } from "../../lib/membership-fees";
+import { addressColumns, checkMemberInput, effectiveStart, memberAddressParts, type MemberInput } from "../../lib/member-record";
 import {
   createVerifiedMemberContextToken,
 } from "../../lib/member-context";
 import { isValidMemberEmail, normalizeMemberPhone } from "../../lib/member-phone";
 import { getVerifiedAdmin, isSameOriginRequest } from "../../lib/admin-session";
+import { staffOf } from "../../lib/staff-session";
 import {
-  genericIdentityError,
   hasIdentityCollision,
   identityExistsError,
   insertMember,
@@ -36,6 +36,7 @@ import {
   matchesMemberOtpSession,
   setMemberOtpSessionCookie,
 } from "../../lib/member-otp-session";
+import { clientAddress } from "../../lib/client-address";
 
 const router: IRouter = Router();
 const ACCESS_CODE_TTL_MS = 5 * 60 * 1000;
@@ -45,9 +46,18 @@ const ACCESS_CODE_MAX_RESENDS = 5;
 const ACCESS_CODE_MAX_ATTEMPTS = 5;
 const OTP_HOURLY_WINDOW_MS = 60 * 60 * 1000;
 const OTP_DAILY_WINDOW_MS = 24 * 60 * 60 * 1000;
-const OTP_GLOBAL_HOURLY_MAX_REQUESTS = 200;
-const OTP_GLOBAL_DAILY_MAX_REQUESTS = 400;
 const OTP_EMAIL_MAX_REQUESTS = 5;
+// Per visitor address, an hour. Generous, because families registering on the temple Wi-Fi share one.
+const OTP_ADDRESS_MAX_REQUESTS = 60;
+const HINT_ADDRESS_MAX_REQUESTS = 100;
+// Whole-site limits are only a backstop. Existing and new members are counted apart, so invented new
+// members cannot use up the codes of families who already belong.
+const OTP_GLOBAL_LIMITS = {
+  existing: { hourly: 1000, daily: 3000 },
+  new:      { hourly: 500,  daily: 1500 },
+} as const;
+const HINT_GLOBAL_HOURLY_MAX_REQUESTS = 5000;
+const tooManyFromAddress = "Too many requests from this network. Please wait an hour and try again, or contact the temple office.";
 
 function hashAccessCode(phoneHash: string, code: string, secret: string): string {
   return createHmac("sha256", secret)
@@ -81,7 +91,7 @@ function identityChallengeKey(phone: string, email: string, mode: "existing" | "
     .digest("hex");
 }
 
-function otpRateLimitKey(kind: "global-hourly" | "global-daily" | "email", value: string, secret: string): string {
+function otpRateLimitKey(kind: "global-hourly" | "global-daily" | "email" | "address", value: string, secret: string): string {
   return `member-otp-rate:${createHmac("sha256", secret)
     .update("gurukul-member-otp-rate-v1")
     .update(kind).update("\0").update(value)
@@ -136,6 +146,13 @@ async function reserveOtpAggregateBudget(
     }
     return true;
   });
+}
+
+/** Counts one request against the visitor's address. True when it is within the limit or unknown. */
+async function withinAddressLimit(req: Request, purpose: "code" | "hint", limit: number, secret: string): Promise<boolean> {
+  const address = clientAddress(req);
+  return address === null ||
+    reserveOtpAggregateBudget(otpRateLimitKey("address", `${purpose}:${address}`, secret), limit, OTP_HOURLY_WINDOW_MS);
 }
 
 async function authorizeMemberMutation(
@@ -273,6 +290,8 @@ router.get("/", async (req, res) => {
         membershipYear:         membersTable.membershipYear,
         createdAt:              membersTable.createdAt,
         address:                membersTable.address,
+        tierId:                 membersTable.tierId,
+        pledgeAmount:           membersTable.pledgeAmount,
         validationStatus:       membersTable.validationStatus,
         validationDate:         membersTable.validationDate,
         validatedByAdminName:   membersTable.validatedByAdminName,
@@ -315,8 +334,13 @@ router.get("/", async (req, res) => {
       })
       .from(membersTable);
 
+    const fees = await loadFeeContext();
     res.json({
-      data:    rows,
+      data:    rows.map(row => ({
+        ...row,
+        tierName:     fees.tiers.find(tier => tier.id === row.tierId)?.name ?? null,
+        suggestedFee: suggestedFeeForMember(fees, row),
+      })),
       total:   Number(total),
       page:    pageNum,
       limit:   pageSize,
@@ -376,8 +400,12 @@ router.get("/:id", async (req, res) => {
     ]);
 
     const fee = feeRow[0] ?? null;
+    const fees = await loadFeeContext();
     res.json({
       ...member,
+      ...memberAddressParts(member),
+      tierName: fees.tiers.find(tier => tier.id === member.tierId)?.name ?? null,
+      suggestedFee: suggestedFeeForMember(fees, member),
       students,
       memFeeStatus:            fee?.paymentStatus ?? null,
       memFeePaid:              fee ? parseFloat(fee.amountPaid ?? "0") : 0,
@@ -438,11 +466,14 @@ router.post("/existing-email-hint", async (req, res) => {
     if (!phone) return res.status(400).json({ error: "Enter a valid mobile phone number." });
     const sessionSecret = process.env.SESSION_SECRET;
     if (!sessionSecret) return res.status(503).json({ error: "Email verification is unavailable." });
-    if (!await reserveOtpAggregateBudget(otpRateLimitKey("global-hourly", "hints", sessionSecret), 200, OTP_HOURLY_WINDOW_MS)) {
-      return res.status(429).json({ error: "Please wait before checking another number." });
+    if (!await withinAddressLimit(req, "hint", HINT_ADDRESS_MAX_REQUESTS, sessionSecret)) {
+      return res.status(429).json({ error: tooManyFromAddress });
     }
     if (!await reserveOtpAggregateBudget(otpRateLimitKey("email", `hint:${phone}`, sessionSecret), 20, OTP_HOURLY_WINDOW_MS)) {
       return res.status(429).json({ error: "Please wait before checking this number again." });
+    }
+    if (!await reserveOtpAggregateBudget(otpRateLimitKey("global-hourly", "hints", sessionSecret), HINT_GLOBAL_HOURLY_MAX_REQUESTS, OTP_HOURLY_WINDOW_MS)) {
+      return res.status(429).json({ error: "Please wait before checking another number." });
     }
     const match = await resolveExistingMember(phone, req.body?.identifier);
     if (match.kind === "missing") return res.status(404).json({ error: missingExistingMemberError });
@@ -471,14 +502,17 @@ router.post("/email-verification/request", async (req, res) => {
     if (!phone || (mode !== "existing" && mode !== "new")) {
       return res.status(400).json({ error: "Enter a valid phone number and member type." });
     }
-    const match = mode === "existing" ? await resolveExistingMember(phone, body.identifier) : null;
-    if (match && match.kind !== "found") return res.status(409).json({ error: "Membership contact information could not be confirmed. Please check the phone number or contact the temple office." });
-    const email = match?.kind === "found" ? match.email : normalizeMemberEmail(body?.email);
-    if (!email) return res.status(400).json({ error: "Enter a valid email address." });
     const sessionSecret = process.env.SESSION_SECRET;
     if (!sessionSecret) {
       return res.status(503).json({ error: "Email verification is unavailable. Please contact the temple office." });
     }
+    if (!await withinAddressLimit(req, "code", OTP_ADDRESS_MAX_REQUESTS, sessionSecret)) {
+      return res.status(429).json({ error: tooManyFromAddress });
+    }
+    const match = mode === "existing" ? await resolveExistingMember(phone, body.identifier) : null;
+    if (match && match.kind !== "found") return res.status(409).json({ error: "Membership contact information could not be confirmed. Please check the phone number or contact the temple office." });
+    const email = match?.kind === "found" ? match.email : normalizeMemberEmail(body?.email);
+    if (!email) return res.status(400).json({ error: "Enter a valid email address." });
     if (mode === "new") {
       const collision = await db.transaction(async tx => {
         await lockIdentity(tx, phone, email);
@@ -486,22 +520,13 @@ router.post("/email-verification/request", async (req, res) => {
       });
       if (collision) return res.status(409).json({ error: identityExistsError, code: "identity-exists" });
     }
-    const hourlyBudget = await reserveOtpAggregateBudget(
-      otpRateLimitKey("global-hourly", "all", sessionSecret),
-      OTP_GLOBAL_HOURLY_MAX_REQUESTS,
-      OTP_HOURLY_WINDOW_MS,
-    );
-    const dailyBudget = hourlyBudget && await reserveOtpAggregateBudget(
-      otpRateLimitKey("global-daily", "all", sessionSecret),
-      OTP_GLOBAL_DAILY_MAX_REQUESTS,
-      OTP_DAILY_WINDOW_MS,
-    );
-    const emailBudget = dailyBudget && await reserveOtpAggregateBudget(
-      otpRateLimitKey("email", email, sessionSecret),
-      OTP_EMAIL_MAX_REQUESTS,
-      OTP_HOURLY_WINDOW_MS,
-    );
-    if (!hourlyBudget || !dailyBudget || !emailBudget) {
+    // Narrowest limit first, so a request refused for one address does not count against the site.
+    const limits = OTP_GLOBAL_LIMITS[mode];
+    const withinLimits =
+      await reserveOtpAggregateBudget(otpRateLimitKey("email", email, sessionSecret), OTP_EMAIL_MAX_REQUESTS, OTP_HOURLY_WINDOW_MS) &&
+      await reserveOtpAggregateBudget(otpRateLimitKey("global-hourly", mode, sessionSecret), limits.hourly, OTP_HOURLY_WINDOW_MS) &&
+      await reserveOtpAggregateBudget(otpRateLimitKey("global-daily", mode, sessionSecret), limits.daily, OTP_DAILY_WINDOW_MS);
+    if (!withinLimits) {
       return res.status(429).json({ error: "Please wait before requesting another verification code." });
     }
     const challengeKey = identityChallengeKey(phone, email, mode, sessionSecret);
@@ -725,6 +750,7 @@ router.post("/lookup", async (req, res) => {
       membershipYear: member.membershipYear,
       createdAt: member.createdAt,
       validationStatus: member.validationStatus,
+      membershipFee: annualFeeForMember(await loadFeeContext(), member.tierId),
       // An admin session or the parent's verified email both let this member be used for registration.
       memberContextToken: createVerifiedMemberContextToken(member.id, sessionSecret),
       memFeeStatus: memPayment?.paymentStatus ?? null,
@@ -737,6 +763,14 @@ router.post("/lookup", async (req, res) => {
   }
 });
 
+// Email is not unique on the Members screen (families share one); the phone always is.
+async function phoneOwner(executor: Pick<typeof db, "select">, phone: string, exceptId = 0) {
+  const [owner] = await executor.select({ id: membersTable.id }).from(membersTable)
+    .where(sql`REGEXP_REPLACE(COALESCE(${membersTable.phone}, ''), '[^0-9]', '', 'g') = ${phone} AND ${membersTable.id} <> ${exceptId}`)
+    .limit(1);
+  return owner ?? null;
+}
+
 // POST /api/admin/members — create a member from the admin Members screen.
 // Parents never create a member on their own: a new member is created together with the
 // student in POST /api/admin/students, so an abandoned registration leaves nothing behind.
@@ -746,66 +780,49 @@ router.post("/", async (req, res) => {
       return res.status(403).json({ error: "A same-origin request is required." });
     }
     if (!await requireVerifiedAdmin(req, res)) return;
-    const { firstName, lastName, name, email, phone, address, employer, isExistingMember, policyAgreed, membershipYear } = req.body as {
-      firstName?: string; lastName?: string; name?: string; email?: string; phone?: string;
-      address?: string; employer?: string;
-      isExistingMember?: boolean; policyAgreed?: boolean; membershipYear?: number;
-    };
-    if (address != null && !isCompleteAddress(address)) {
-      return res.status(400).json({ error: "A complete address with street, city, 2-letter state and ZIP is required." });
+    const body = (req.body ?? {}) as MemberInput & { isExistingMember?: boolean; policyAgreed?: boolean };
+    const { tiers } = await loadFeeContext();
+    const { values, errors } = checkMemberInput(body, { existing: null, tiers });
+    if (Object.keys(errors).length) {
+      return res.status(400).json({ error: Object.values(errors)[0], fields: errors });
     }
-    const nameParts = memberNameParts({ firstName, lastName, name });
-    if (!nameParts || !isValidMemberNamePart(nameParts.firstName) || !isValidMemberNamePart(nameParts.lastName)) {
-      return res.status(400).json({ error: "Enter the member's first name and last name." });
-    }
-    const normalizedPhone = normalizeMemberPhone(phone);
-    if (!normalizedPhone) {
-      return res.status(400).json({ error: "Enter a valid 10-digit US phone number (formatting such as parentheses and dashes is allowed)." });
-    }
-    const normalizedEmail = normalizeMemberEmail(email);
-    if (!normalizedEmail) {
-      return res.status(400).json({ error: "Enter a valid email address for the member." });
-    }
-
+    const phone = values.phone!;
+    const email = values.email!;
     const member = await db.transaction(async tx => {
-      await lockIdentity(tx, normalizedPhone, normalizedEmail);
-      // The Members screen checks the phone only; registration checks phone and email everywhere.
-      const [existingPhone] = await tx.select({ id: membersTable.id })
-        .from(membersTable)
-        .where(sql`REGEXP_REPLACE(COALESCE(${membersTable.phone}, ''), '[^0-9]', '', 'g') = ${normalizedPhone}`)
-        .limit(1);
-      if (existingPhone) {
+      await lockIdentity(tx, phone, email);
+      if (await phoneOwner(tx, phone)) {
         throw Object.assign(new Error("identity_collision"), { code: "IDENTITY_COLLISION" });
       }
       return insertMember(tx, {
-        firstName:        nameParts.firstName,
-        lastName:         nameParts.lastName,
-        name:             nameParts.name,
-        email:            normalizedEmail,
-        phone:            normalizedPhone,
-        address:          address?.trim() || null,
-        employer:         employer?.trim() || null,
-        isExistingMember: isExistingMember ?? false,
-        policyAgreed:     policyAgreed ?? false,
-        membershipYear:   membershipYear ?? null,
+        ...values,
+        ...effectiveStart(values.membershipYear),
+        firstName:        values.firstName!,
+        lastName:         values.lastName!,
+        name:             values.name!,
+        email, phone,
+        address:          values.address ?? null,
+        employer:         values.employer ?? null,
+        isExistingMember: body.isExistingMember ?? false,
+        policyAgreed:     body.policyAgreed ?? false,
+        membershipYear:   values.membershipYear ?? null,
+        source:           "admin",
       });
     });
-
+    await writeAudit(req, {
+      moduleName: "Member Management", actionType: "Add",
+      entityName: member.name ?? `Member #${member.id}`, entityId: member.id, newValue: values,
+    });
     res.status(201).json(member);
   } catch (err: unknown) {
-    const pg = pgErrorInfo(err);
-    if ((err as { code?: string })?.code === "IDENTITY_COLLISION") {
-      return res.status(409).json({ error: identityExistsError });
-    }
-    if (pg?.code === "23505") {
-      return res.status(409).json({ error: genericIdentityError });
+    if ((err as { code?: string })?.code === "IDENTITY_COLLISION" || pgErrorInfo(err)?.code === "23505") {
+      return res.status(409).json({ error: "Another member already uses this phone number.", fields: { phone: "Another member already uses this phone number." } });
     }
     req.log.error({ err }, "Member creation failed");
     res.status(500).json({ error: "Member creation failed" });
   }
 });
 
-// PUT /api/admin/members/:id — full update
+// PUT /api/admin/members/:id — staff edit of any member details (only the fields sent are changed)
 router.put("/:id", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
@@ -813,85 +830,43 @@ router.put("/:id", async (req, res) => {
     if (!isSameOriginRequest(req)) {
       return res.status(403).json({ error: "A same-origin request is required." });
     }
-
-    const { firstName, lastName, name, email, phone, isExistingMember, policyAgreed, membershipYear, address } = req.body as {
-      firstName?: string; lastName?: string; name?: string; email?: string | null; phone?: string | null;
-      isExistingMember?: boolean; policyAgreed?: boolean; membershipYear?: number | null;
-      address?: string | null;
-    };
-
-    const [current] = await db
-      .select({ email: membersTable.email, phone: membersTable.phone })
-      .from(membersTable)
-      .where(eq(membersTable.id, id))
-      .limit(1);
-    const verifiedAdmin = await getVerifiedAdmin(req);
-    if (!verifiedAdmin && !await verifyPublicMemberAccess(req, id)) {
-      return res.status(403).json({ error: "Verify member access before changing this member record." });
-    }
+    if (!await requireVerifiedAdmin(req, res)) return;
+    const body = (req.body ?? {}) as MemberInput & { isExistingMember?: boolean; policyAgreed?: boolean };
+    const { tiers } = await loadFeeContext();
+    const [current] = await db.select().from(membersTable).where(eq(membersTable.id, id)).limit(1);
     if (!current) return res.status(404).json({ error: "Member not found" });
-    if (!verifiedAdmin &&
-        (isExistingMember !== undefined || policyAgreed !== undefined || membershipYear !== undefined)) {
-      return res.status(403).json({ error: "A verified administrator session is required to change membership settings." });
-    }
 
-    const updateData: Partial<typeof membersTable.$inferInsert> = {};
-    if (firstName !== undefined || lastName !== undefined || name !== undefined) {
-      const nameParts = memberNameParts({ firstName, lastName, name });
-      if (!nameParts || !isValidMemberNamePart(nameParts.firstName) || !isValidMemberNamePart(nameParts.lastName)) {
-        return res.status(400).json({ error: "Enter the member's first name and last name." });
-      }
-      Object.assign(updateData, nameParts);
+    const { values, errors } = checkMemberInput(body, { existing: current, tiers });
+    if (Object.keys(errors).length) {
+      return res.status(400).json({ error: Object.values(errors)[0], fields: errors });
     }
-    if (email !== undefined) {
-      const normalizedEmail = normalizeMemberEmail(email);
-      if (!isValidMemberEmail(normalizedEmail)) {
-        return res.status(400).json({ error: "Enter a valid email address. Member email cannot be cleared." });
-      }
-      updateData.email = normalizedEmail;
-    }
-    if (phone !== undefined) {
-      const normalizedPhone = normalizeMemberPhone(phone);
-      if (!normalizedPhone) {
-        return res.status(400).json({ error: "Enter a valid 10-digit US phone number. Member phone cannot be cleared." });
-      }
-      updateData.phone = normalizedPhone;
-    }
-    const emailChanged = email !== undefined &&
-      (!normalizeMemberEmail(current.email) || normalizeMemberEmail(email) !== normalizeMemberEmail(current.email));
-    const phoneChanged = phone !== undefined &&
-      (!normalizeMemberPhone(current.phone) || normalizeMemberPhone(phone) !== normalizeMemberPhone(current.phone));
-    if (!verifiedAdmin && (emailChanged || phoneChanged)) {
-      return res.status(403).json({ error: "A verified administrator session is required to change member contact information." });
-    }
-    if (isExistingMember !== undefined) updateData.isExistingMember = isExistingMember;
-    if (policyAgreed !== undefined) updateData.policyAgreed = policyAgreed;
-    if (membershipYear !== undefined) updateData.membershipYear = membershipYear;
-    if (address !== undefined) updateData.address = address?.trim() || null;
-    if (Object.keys(updateData).length === 0) {
-      return res.status(400).json({ error: "Provide at least one member field to update." });
-    }
+    if (typeof body.isExistingMember === "boolean") values.isExistingMember = body.isExistingMember;
+    if (typeof body.policyAgreed === "boolean") values.policyAgreed = body.policyAgreed;
+    if (Object.keys(values).length === 0) return res.json(current);
 
     const [member] = await db
       .update(membersTable)
-      .set(updateData)
+      .set(values)
       .where(and(
         eq(membersTable.id, id),
         sql`${membersTable.email} IS NOT DISTINCT FROM ${current.email}`,
         sql`${membersTable.phone} IS NOT DISTINCT FROM ${current.phone}`,
       ))
       .returning();
-
     if (!member) return res.status(409).json({ error: "Member contact information changed. Reload the record and try again." });
 
-    if (normalizeMemberPhone(current.phone) !== normalizeMemberPhone(member.phone)) {
-      clearPublicMemberAccessCookie(res);
+    const changed = Object.keys(values).filter(key => String(values[key as keyof typeof values] ?? "") !== String(current[key as keyof typeof current] ?? ""));
+    if (changed.length) {
+      const pick = (row: object) => Object.fromEntries(changed.map(key => [key, (row as Record<string, unknown>)[key] ?? null]));
+      await writeAudit(req, {
+        moduleName: "Member Management", actionType: "Edit",
+        entityName: member.name ?? `Member #${id}`, entityId: id, previousValue: pick(current), newValue: pick(member),
+      });
     }
     res.json(member);
   } catch (err: unknown) {
-    const pg = pgErrorInfo(err);
-    if (pg?.code === "23505") {
-      return res.status(409).json({ error: "A member already uses this phone number. Use the existing member record or ask an administrator to resolve the duplicate." });
+    if (pgErrorInfo(err)?.code === "23505") {
+      return res.status(409).json({ error: "Another member already uses this phone number.", fields: { phone: "Another member already uses this phone number." } });
     }
     req.log.error({ err }, "Member update failed");
     res.status(500).json({ error: "Member update failed" });
@@ -925,10 +900,7 @@ router.patch("/:id/validate", async (req, res) => {
       return res.status(400).json({ error: "ID card type is required" });
     }
 
-    const adminName =
-      (req.headers["x-user-name"]  as string | undefined) ||
-      (req.headers["x-user-email"] as string | undefined) ||
-      "Admin";
+    const adminName = staffOf(req)?.name ?? "Admin";
 
     const [prev] = await db
       .select({ validationStatus: membersTable.validationStatus })
@@ -1005,13 +977,14 @@ router.patch("/:id/renew", async (req, res) => {
 
     const curYear = templeYear();
 
-    // Read configured membership fee from portal settings for default amountDue
-    const [mfRow] = await db
-      .select({ value: portalSettingsTable.value })
-      .from(portalSettingsTable)
-      .where(eq(portalSettingsTable.key, "stripe_membership_fee"))
-      .limit(1);
-    const configuredDue = configuredFee(mfRow?.value);
+    const [current] = await db.select({ tierId: membersTable.tierId, membershipYear: membersTable.membershipYear })
+      .from(membersTable).where(eq(membersTable.id, id)).limit(1);
+    if (!current) return res.status(404).json({ error: "Member not found" });
+    if (current.membershipYear === LIFETIME_YEAR) {
+      return res.status(400).json({ error: "A permanent membership never expires, so it does not need renewing." });
+    }
+    // The fee comes from the member's membership type in Settings.
+    const configuredDue = annualFeeForMember(await loadFeeContext(), current.tierId);
     if (configuredDue === null && amountDue === undefined) {
       return res.status(503).json({ error: "The annual membership fee is not configured. Please contact the administration." });
     }
@@ -1123,7 +1096,13 @@ router.post("/:id/membership-payment", async (req, res) => {
       receiptId,
       paymentDate,
       notes,
+      cashAmount,
+      checkAmount,
+      creditAmount,
     } = req.body as {
+      cashAmount?:    number | null;
+      checkAmount?:   number | null;
+      creditAmount?:  number | null;
       membershipYear?: number;
       amountDue?:     number;
       amountPaid?:    number;
@@ -1135,36 +1114,54 @@ router.post("/:id/membership-payment", async (req, res) => {
     };
 
     const year = membershipYear ?? templeYear();
-    const adminName =
-      (req.headers["x-user-name"]  as string | undefined) ||
-      (req.headers["x-user-email"] as string | undefined) ||
-      "Admin";
+    // Amounts by method, as on the membership form. When given they must add up to the amount paid.
+    const split = [cashAmount, checkAmount, creditAmount];
+    if (split.some(amount => amount != null && (!Number.isFinite(amount) || amount < 0))) {
+      return res.status(400).json({ error: "Cash, check and credit amounts must be zero or more." });
+    }
+    const splitGiven = split.some(amount => amount != null && amount > 0);
+    if (splitGiven && Math.round(split.reduce<number>((sum, amount) => sum + (amount ?? 0), 0) * 100) !== Math.round((amountPaid ?? 0) * 100)) {
+      return res.status(400).json({ error: "Cash, check and credit amounts must add up to the amount paid." });
+    }
+    const splitValues = {
+      cashAmount:   splitGiven && cashAmount   ? cashAmount.toFixed(2)   : null,
+      checkAmount:  splitGiven && checkAmount  ? checkAmount.toFixed(2)  : null,
+      creditAmount: splitGiven && creditAmount ? creditAmount.toFixed(2) : null,
+    };
+    const [owner] = await db.select({ tierId: membersTable.tierId, pledgeAmount: membersTable.pledgeAmount })
+      .from(membersTable).where(eq(membersTable.id, id)).limit(1);
+    if (!owner) return res.status(404).json({ error: "Member not found" });
+    const due = amountDue ?? suggestedFeeForMember(await loadFeeContext(), owner);
+    if (due === null) return res.status(400).json({ error: "Enter the amount due: no fee is set for this membership type in Settings." });
+    const adminName = staffOf(req)?.name ?? "Admin";
 
     const [payment] = await db
       .insert(membershipPaymentsTable)
       .values({
         memberId:           id,
         membershipYear:     year,
-        amountDue:          String(amountDue ?? 150),
+        amountDue:          String(due),
         amountPaid:         String(amountPaid ?? 0),
         paymentStatus:      paymentStatus ?? "Pending",
         paymentMethod:      paymentMethod ?? null,
         receiptId:          receiptId ?? null,
         paymentDate:        paymentDate ?? null,
         notes:              notes ?? null,
+        ...splitValues,
         updatedByAdminName: adminName,
         updatedAt:          new Date(),
       })
       .onConflictDoUpdate({
         target: [membershipPaymentsTable.memberId, membershipPaymentsTable.membershipYear],
         set: {
-          amountDue:          String(amountDue ?? 150),
+          amountDue:          String(due),
           amountPaid:         String(amountPaid ?? 0),
           paymentStatus:      paymentStatus ?? "Pending",
           paymentMethod:      paymentMethod ?? null,
           receiptId:          receiptId ?? null,
           paymentDate:        paymentDate ?? null,
           notes:              notes ?? null,
+          ...splitValues,
           updatedByAdminName: adminName,
           updatedAt:          new Date(),
           ...(paymentStatus === "Paid" ? { pendingReason: null } : {}),
@@ -1211,7 +1208,7 @@ router.patch("/:id", async (req, res) => {
     if (membershipYear !== undefined) updateData.membershipYear = membershipYear;
     if (address !== undefined) {
       if (!isCompleteAddress(address)) return res.status(400).json({ error: "A complete address with street, city, 2-letter state and ZIP is required." });
-      updateData.address = address.trim();
+      Object.assign(updateData, addressColumns(address), { address: address.trim() });
     }
     if (Object.keys(updateData).length === 0) {
       return res.status(400).json({ error: "Provide a member field to update." });
@@ -1234,33 +1231,6 @@ router.patch("/:id", async (req, res) => {
   } catch (err) {
     req.log.error({ err }, "Member patch failed");
     res.status(500).json({ error: "Member update failed" });
-  }
-});
-
-// DELETE /api/admin/members/:id — only allowed if no linked students
-router.delete("/:id", async (req, res) => {
-  try {
-    const id = parseInt(req.params.id);
-    if (isNaN(id)) return res.status(400).json({ error: "Invalid member id" });
-    if (!isSameOriginRequest(req)) return res.status(403).json({ error: "A same-origin request is required." });
-    if (!await requireVerifiedAdmin(req, res)) return;
-
-    const [{ linkedCount }] = await db
-      .select({ linkedCount: count() })
-      .from(studentsTable)
-      .where(eq(studentsTable.memberId, id));
-
-    if (Number(linkedCount) > 0) {
-      return res.status(409).json({
-        error: `Cannot delete — this member has ${linkedCount} linked student(s). Unlink or delete the students first.`,
-      });
-    }
-
-    await db.delete(membersTable).where(eq(membersTable.id, id));
-    res.json({ success: true });
-  } catch (err) {
-    req.log.error({ err }, "Member delete failed");
-    res.status(500).json({ error: "Member delete failed" });
   }
 });
 

@@ -6,6 +6,7 @@ import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { portalSettingsTable } from "@workspace/db/schema";
 import { eq } from "drizzle-orm";
+import { FIXED_FEE_KEY, loadFeeContext } from "../lib/membership-fees";
 
 const router: IRouter = Router();
 
@@ -77,6 +78,9 @@ router.get("/", async (_req, res) => {
       .where(eq(portalSettingsTable.key, key));
     if (row) result[key] = row.value;
   }
+  // The fee new members pay: the registration membership type's fee, or the fixed amount.
+  const { defaultFee } = await loadFeeContext();
+  result[FIXED_FEE_KEY] = defaultFee === null ? "" : String(defaultFee);
   res.json(result);
 });
 

@@ -1,11 +1,13 @@
 import { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from "react";
+import { SESSION_ENDED_EVENT } from "@/lib/adminApi";
 import {
   adminLogin,
   adminLogout,
   clearStoredUser,
   getAuthUser,
   updateStoredUser,
-  verifyAdminCode,
+  verifyLoginCode,
+  type AccountKind,
   type AuthUser,
   type LoginResult,
 } from "./auth";
@@ -16,7 +18,7 @@ export const SESSION_EXPIRED_FLAG = "gurukul_admin_session_expired";
 interface AuthContextValue {
   user:           AuthUser | null;
   login:          (credential: string, secret: string) => Promise<LoginResult>;
-  verifyCode:     (code: string) => Promise<AuthUser>;
+  verifyCode:     (kind: AccountKind, code: string) => Promise<AuthUser>;
   logout:         () => Promise<void>;
   markPinChanged: () => void;
 }
@@ -26,14 +28,8 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(() => getAuthUser());
 
-  const login = useCallback(async (credential: string, secret: string): Promise<LoginResult> => {
-    const result = await adminLogin(credential, secret);
-    if (result.status === "signed-in") setUser(result.user);
-    return result;
-  }, []);
-
-  const verifyCode = useCallback(async (code: string): Promise<AuthUser> => {
-    const u = await verifyAdminCode(code);
+  const verifyCode = useCallback(async (kind: AccountKind, code: string): Promise<AuthUser> => {
+    const u = await verifyLoginCode(kind, code);
     setUser(u);
     return u;
   }, []);
@@ -43,7 +39,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUser(null);
   }, []);
 
-  // Sign the admin out when the two-hour session ends.
+  // Sign out when the two-hour session ends, or earlier if the server no longer accepts it.
   useEffect(() => {
     if (!user?.sessionExpiresAt) return;
     const expire = () => {
@@ -54,7 +50,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const remaining = Date.parse(user.sessionExpiresAt) - Date.now();
     if (remaining <= 0) { expire(); return; }
     const timer = window.setTimeout(expire, remaining);
-    return () => window.clearTimeout(timer);
+    window.addEventListener(SESSION_ENDED_EVENT, expire);
+    return () => { window.clearTimeout(timer); window.removeEventListener(SESSION_ENDED_EVENT, expire); };
   }, [user?.sessionExpiresAt]);
 
   const markPinChanged = useCallback(() => {
@@ -63,7 +60,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, login, verifyCode, logout, markPinChanged }}>
+    <AuthContext.Provider value={{ user, login: adminLogin, verifyCode, logout, markPinChanged }}>
       {children}
     </AuthContext.Provider>
   );

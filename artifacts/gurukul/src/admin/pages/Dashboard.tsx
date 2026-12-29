@@ -16,8 +16,6 @@ import {
 } from "lucide-react";
 
 type Student       = { paymentStatus: string; amountDue: number; amountPaid: number };
-type Teacher       = { status: string };
-type Announcement  = { isActive: boolean };
 type InventoryItem = { id: number; name: string; category: string; currentStock: number; reorderLevel: number };
 type AdminEvent    = { id: number; title: string; date: string; time: string };
 type AdminCourse   = { id: number; name: string; icon: string; levels: { enrolled: number; capacity: number }[] };
@@ -87,8 +85,6 @@ export default function Dashboard() {
   const { user } = useAuth();
 
   const [students,      setStudents]      = useState<Student[]>([]);
-  const [teachers,      setTeachers]      = useState<Teacher[]>([]);
-  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [inventory,     setInventory]     = useState<InventoryItem[]>([]);
   const [events,        setEvents]        = useState<AdminEvent[]>([]);
   const [courses,       setCourses]       = useState<AdminCourse[]>([]);
@@ -128,12 +124,10 @@ export default function Dashboard() {
 
   useEffect(() => {
     Promise.all([
-      adminApi.students.list().then((d) => setStudents(d as Student[])),
-      adminApi.teachers.list().then((d) => setTeachers(d as Teacher[])),
-      adminApi.announcements.list().then((d) => setAnnouncements(d as Announcement[])),
-      adminApi.inventory.list().then((d) => setInventory(d as InventoryItem[])),
-      adminApi.events.list().then((d) => setEvents(d as AdminEvent[])),
-      adminApi.courses.list().then((d) => setCourses(d as AdminCourse[])),
+      adminApi.students.list().then((d) => setStudents(d as Student[])).catch(() => {}),
+      adminApi.inventory.list().then((d) => setInventory(d as InventoryItem[])).catch(() => {}),
+      adminApi.events.list().then((d) => setEvents(d as AdminEvent[])).catch(() => {}),
+      adminApi.courses.list().then((d) => setCourses(d as AdminCourse[])).catch(() => {}),
       adminApi.messaging.inbox().then((d) => setInboxMessages(d as InboxMessage[])).catch(() => {}),
       adminApi.tasks.list().then((d) => setTasks(d as AdminTask[])).catch(() => {}),
       adminApi.adminUsers.list()

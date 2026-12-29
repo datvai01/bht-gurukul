@@ -28,10 +28,27 @@ Accessible at `/admin`. Three roles with role-based access control.
   always goes to vaibhavdatta@gmail.com (`SUPER_ADMIN_CODE_EMAIL` in `routes/auth.ts`); other admins' codes go
   to their own email. An admin without a valid email cannot sign in. With `MEMBER_EMAIL_PROVIDER=console` (local only) the code is printed to the API log
   as "DEV: admin login verification code".
+- **Who can call what is decided on the server.** Every `/api/admin` route passes `routes/admin/gate.ts`, which
+  identifies the caller from a signed HttpOnly cookie (`admin_session` for admins, coordinators and operations
+  managers; `portal_session` for teachers and assistants) and checks `lib/admin-access.ts`. Routes not listed there
+  are for admins only, so list a new route there if other roles need it. Never read identity from headers or the
+  request body: use `staffOf(req)`, and `levelScope(staff)` to limit data to the person's own classes.
+- Five wrong passwords or PINs lock sign-in for that account for 15 minutes.
+- Parents Portal class updates and messages need the code emailed to the member's address.
 - **Admin sessions last 2 hours** from sign-in (signed HttpOnly `admin_session` cookie); the UI signs the admin
   out when it ends.
-- **Teachers & Assistants**: phone number (10 digits) + 4-digit PIN (created by admin, stored hashed via bcryptjs in DB);
-  no emailed code
+- **Teachers & Assistants** sign in the same way: phone number (10 digits) + 4-digit PIN (`POST /api/auth/pin-login`),
+  then a 6-digit code (`/pin-login/verify`) emailed to their address in Staff Management. Without a valid email there
+  they cannot sign in. The console provider prints it as "DEV: staff login verification code".
+- **Coordinators** edit and reset PINs only for staff who work in their course and no other; only admins add or delete
+  staff or change a staff member's phone or email. Teachers see colleagues' names and courses, not contact details, and
+  never see payment amounts.
+- **Messages to parents**: the server works out who the sender may write to (`lib/message-recipients.ts`), stores each
+  recipient in `admin_message_recipients`, and the Parents Portal shows a family only its own messages. More than 10
+  parents needs a second admin's sign-in.
+- **Verification code limits** (`routes/admin/members.ts`): 5 an hour per email, 60 an hour per visitor address (100
+  membership checks), and site-wide backstops counted apart for new and existing members. The per-address limits need
+  `TRUST_PROXY_HOPS` in production (`lib/client-address.ts`).
 
 **PIN auth features:**
 - Admin creates users at `/admin/roles` (User Management) — system generates a random 4-digit PIN shown once
@@ -73,7 +90,7 @@ Year filter on each page is a dropdown (with a calendar icon) that auto-selects 
 - Chart: Recharts BarChart (7-day activity per user, grouped bars, custom tooltip with module breakdown)
 - Edit detail view: 3-column diff table (Field | Original | Updated) with changed fields highlighted in yellow
 - API: GET /audit (list+filters), GET /audit/users, GET /audit/activity, POST /audit/purge, GET /audit/export (CSV)
-- writeAudit now captures userRole from X-User-Role header + curriculumYear context
+- writeAudit records the signed-in staff member (name, role, admin id) from the session + curriculumYear context
 - Inventory ADD/EDIT/DELETE now emit audit records; teachers PUT + students PATCH now capture full previousValue before update
 
 ### DB Tables (PostgreSQL, managed by Drizzle ORM)
@@ -107,11 +124,11 @@ Year filter on each page is a dropdown (with a calendar icon) that auto-selects 
 - `POST /courses/sections/:id/assign` — assign teacher to section; `DELETE /courses/sections/:id/unassign/:teacherId`
 - `GET /courses/levels/:id/students` — enrolled students for a level; supports `?sectionId=X` to filter to a specific section
 - `GET /students` — all students with enrollment/payment details (flat rows)
-- `GET /students/meta` — returns nextStudentCode + available courses/levels/sections for registration form
+- `GET /students/meta` — returns available courses/levels/sections for registration form
 - `GET /members` — list all members with validation fields; default sort is overdue-first, then invalidated, then validated
 - `PATCH /members/:id/validate` — (admin-only) mark member as identity-verified; body: `{ idCardTypeSeen, idCardNumberLast4?, idCardIssuingAuthority?, validationNotes? }`; writes audit log to "Member Management" module
 - `POST /students` — register a new student; body includes `registrationSource?: "public"|"admin"`. Public submissions are validated against the registration window (403 if outside window or no window configured); admin submissions bypass the window check. Stores `registrationSource` on the student record.
-- `DELETE /students/:code` — remove a student and all enrollments/payments (cascades)
+- `POST /records/delete-preview`, `POST /records/delete` — delete members and students together (see Members below)
 - `PATCH /students/enrollments/:enrollmentId/section` — assign student to section
 - `PATCH /students/payments/:enrollmentId` — (admin-only) update a payment record; body: `{ amountDue?, amountPaid?, paymentStatus?, paymentMethod?, receiptId?, paymentDate? }`; writes audit log. Online Stripe payments do NOT auto-update this table — admin must record manually.
 - `GET /attendance/levels` — all course levels with course names (for Attendance dropdown)
@@ -168,7 +185,7 @@ configured one, and a new member's phone and email must not already exist in BHT
 
 **Admin configuration required before public registration opens** (Settings + Course Management):
 Registration curriculum year, Registration Open/Close dates, **Session Start/End dates**, annual
-membership fee, and a **fee on every course**. Missing values block registration with a clear message.
+membership fee (Settings → Payments), and a **fee on every course**. Missing values block registration with a clear message.
 
 **Schema additions:** `members.first_name`, `members.last_name` (existing names are split automatically
 at API startup), `payments.pending_reason`, `membership_payments.pending_reason`, `student_fees`. Apply with
@@ -183,6 +200,25 @@ course catalogue, membership tiers and the super admin from `scripts/reference-d
 e.g. `PORT=5173 BASE_PATH=/ API_PROXY_TARGET=http://localhost:3001 pnpm --filter @workspace/gurukul run dev`.
 With `MEMBER_EMAIL_PROVIDER=console` (development only, ignored in production) verification codes are
 written to the API log instead of being emailed.
+
+## Members: types and fees, membership form, bulk update, delete
+
+- **Types and fees** (Settings → Payments; `routes/admin/membership-tiers.ts`, table `membership_tiers`): admins
+  add and price annual and permanent types. `lib/membership-fees.ts` is the only place fees are resolved: a
+  member pays their own type's fee; new members get the type chosen for registration
+  (`registration_membership_tier_id`), or the fixed amount (`stripe_membership_fee`) when none is chosen.
+  Public `/api/settings` returns the resolved fee. Permanent types set `membership_year` to 2099.
+- **Member form**: every field on the paper membership form. The rules live in `lib/member-record.ts` and are
+  shared by the Add/Edit screen and bulk update. A membership payment can be split into cash, check and credit;
+  the parts must add up to the amount paid.
+- **Bulk update** (Member Management; `lib/bulk-workbook.ts`, `lib/bulk-update.ts`): an Excel file with
+  Guidelines, Members and Students sheets. Blank cells keep the current value, `CLEAR` erases an optional
+  one, and a blank ID adds a record. Upload shows a plan; applying recomputes it in one transaction and is
+  refused if records changed since. Rows with errors are skipped. New students get a profile only, no courses.
+- **Delete** (`lib/delete-records.ts`): deleting a member deletes their students; deleting a student deletes the
+  member once no other student is linked (optional in the dialog). The confirmation is tied to the exact
+  records reviewed.
+- Tests, against a running API: `node --test artifacts/api-server/test/member-records.integration.mjs`.
 
 ## Email delivery and Settings → Email
 

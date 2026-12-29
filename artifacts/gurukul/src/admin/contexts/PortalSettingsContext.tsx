@@ -44,7 +44,6 @@ interface PortalSettingsContextValue {
   /** Annual membership fee in dollars (from admin settings) */
   membershipFee:            number;
   loading:                  boolean;
-  setActiveCurriculumYear:  (year: string) => Promise<void>;
   /** Update context state only — does NOT call the API (use adminApi for the actual save) */
   setActiveYearLocally:     (shortYear: string) => void;
 }
@@ -59,7 +58,6 @@ const PortalSettingsContext = createContext<PortalSettingsContextValue>({
   courseFee:                35,
   membershipFee:            150,
   loading:                  true,
-  setActiveCurriculumYear:  async () => {},
   setActiveYearLocally:     () => {},
 });
 
@@ -87,15 +85,6 @@ export function PortalSettingsProvider({ children }: { children: React.ReactNode
       .finally(() => setLoading(false));
   }, []);
 
-  const setActiveCurriculumYear = useCallback(async (year: string) => {
-    setActiveYear(year);
-    await fetch(`${import.meta.env.BASE_URL}api/admin/settings`, {
-      method:  "PUT",
-      headers: { "Content-Type": "application/json", "x-user-role": "admin" },
-      body:    JSON.stringify({ key: "active_curriculum_year", value: year }),
-    });
-  }, []);
-
   const setActiveYearLocally = useCallback((shortYear: string) => {
     setActiveYear(shortYear);
   }, []);
@@ -111,7 +100,6 @@ export function PortalSettingsProvider({ children }: { children: React.ReactNode
       courseFee,
       membershipFee,
       loading,
-      setActiveCurriculumYear,
       setActiveYearLocally,
     }}>
       {children}

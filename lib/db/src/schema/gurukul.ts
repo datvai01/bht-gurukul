@@ -1,4 +1,5 @@
 import {
+  index,
   pgTable,
   pgEnum,
   text,
@@ -174,6 +175,7 @@ export const membershipTiersTable = pgTable("membership_tiers", {
   name:      text("name").notNull().unique(),         // e.g. "Family Membership"
   category:  text("category").notNull(),               // "annual" | "lifetime"
   fee:       numeric("fee", { precision: 10, scale: 2 }), // null = not configured (never assumed)
+  payableWithinYears: integer("payable_within_years"),    // permanent tiers may be paid over time, e.g. 5
   sortOrder: integer("sort_order").notNull().default(0),
   isActive:  boolean("is_active").notNull().default(true),
   createdAt: timestamp("created_at").defaultNow(),
@@ -228,6 +230,13 @@ export const membersTable = pgTable("members", {
   spouseLastName:         text("spouse_last_name"),
   spouseEmail:            text("spouse_email"),
   spousePhone:            text("spouse_phone"),
+  // ── Temple membership form (all optional; null = not on record) ──────────
+  pledgeAmount:           numeric("pledge_amount", { precision: 10, scale: 2 }), // total agreed for a permanent tier
+  // "I agree to abide by the Society's Constitution and Bylaws". Separate from policyAgreed,
+  // which is the Gurukul policy acceptance.
+  bylawsAffirmed:         boolean("bylaws_affirmed"),
+  affirmationSignature:   text("affirmation_signature"),   // name signed on the form
+  affirmationDate:        date("affirmation_date", { mode: "string" }), // date signed
 }, (table) => [
   unique("members_phone_uniq").on(table.phone),
   uniqueIndex("members_phone_normalized_uniq")
@@ -543,6 +552,11 @@ export const membershipPaymentsTable = pgTable("membership_payments", {
   discountAmount: numeric("discount_amount", { precision: 10, scale: 2 }).notNull().default("0.00"),
   paymentStatus:  paymentStatusEnum("payment_status").notNull().default("Pending"),
   paymentMethod:  text("payment_method"),   // "Stripe", "Check", "Zelle", "Cash", etc.
+  // Split recorded on the membership form, which may combine methods. Optional; amount_paid
+  // stays the total used for balances.
+  cashAmount:     numeric("cash_amount",   { precision: 10, scale: 2 }),
+  checkAmount:    numeric("check_amount",  { precision: 10, scale: 2 }),
+  creditAmount:   numeric("credit_amount", { precision: 10, scale: 2 }),
   receiptId:      text("receipt_id"),
   paymentDate:    text("payment_date"),
   notes:          text("notes"),
@@ -713,6 +727,19 @@ export const adminMessagesTable = pgTable("admin_messages", {
 });
 
 export type AdminMessage = typeof adminMessagesTable.$inferSelect;
+
+// Who a parent message was sent to: one row per selected parent and child. The Parents Portal shows
+// a message only to the families listed here.
+export const adminMessageRecipientsTable = pgTable("admin_message_recipients", {
+  id:        serial("id").primaryKey(),
+  messageId: integer("message_id").notNull().references(() => adminMessagesTable.id, { onDelete: "cascade" }),
+  studentId: integer("student_id").notNull().references(() => studentsTable.id, { onDelete: "cascade" }),
+  email:     text("email"),   // the parent's email, lower case
+  phone:     text("phone"),   // the parent's phone, digits only
+}, table => [
+  index("admin_message_recipients_message_idx").on(table.messageId),
+  index("admin_message_recipients_student_idx").on(table.studentId),
+]);
 
 // ─── Admin Tasks ─────────────────────────────────────────────────────────────
 // Internal task tracker for admins — assign to self or other admins, set due dates.

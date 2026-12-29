@@ -1,6 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { membersTable } from "@workspace/db/schema";
 import { templeYear } from "./membership";
+import { addressColumns, type MemberValues } from "./member-record";
 
 export const genericIdentityError = "We could not verify the information provided. Please check your email address and phone number, use the existing-member flow, or contact the temple office.";
 export const identityExistsError = "This mobile number or email address already exists in the BHT database, so a new membership cannot be created. Please use Existing Member, provide different contact information, or contact the Temple administrator.";
@@ -50,7 +51,7 @@ export async function lockIdentity(executor: any, phone: string, email: string):
   }
 }
 
-export interface NewMemberValues {
+export interface NewMemberValues extends MemberValues {
   firstName: string;
   lastName: string;
   name: string;
@@ -66,7 +67,7 @@ export interface NewMemberValues {
 // Inserts a member and assigns its stable code (MEM-{year}-{id padded to 4}) in the caller's transaction.
 export async function insertMember(tx: any, values: NewMemberValues): Promise<typeof membersTable.$inferSelect> {
   const [row] = await tx.insert(membersTable)
-    .values({ ...values, createdAt: sql`NOW() AT TIME ZONE 'UTC'` })
+    .values({ ...addressColumns(values.address), createdAt: sql`NOW() AT TIME ZONE 'UTC'`, ...values })
     .returning();
   const code = `MEM-${templeYear(row.createdAt!)}-${String(row.id).padStart(4, "0")}`;
   const [member] = await tx.update(membersTable)

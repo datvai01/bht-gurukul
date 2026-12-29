@@ -1,41 +1,15 @@
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type Request } from "express";
 import { db } from "@workspace/db";
 import { adminUsersTable, adminTasksTable } from "@workspace/db/schema";
 import { eq, or, desc, sql } from "drizzle-orm";
+import { staffOf } from "../../lib/staff-session";
 
 const router: IRouter = Router();
 
-// ── Actor resolution ──────────────────────────────────────────────────────────
-// Looks up the admin user in the DB from trusted request headers.
-// Returns { id, name, role } where role comes from the DB (authoritative source).
-
-async function resolveActor(
-  req: { headers: Record<string, string | string[] | undefined> },
-): Promise<{ id: number; name: string; role: string } | null> {
-  const email = (req.headers["x-user-email"] as string | undefined)?.trim()?.toLowerCase();
-  const phone = (req.headers["x-user-phone"] as string | undefined)?.trim();
-
-  try {
-    if (email) {
-      const rows = await db
-        .select({ id: adminUsersTable.id, name: adminUsersTable.name, role: adminUsersTable.role })
-        .from(adminUsersTable)
-        .where(eq(adminUsersTable.email, email))
-        .limit(1);
-      if (rows.length) return rows[0];   // DB role is authoritative
-    }
-    if (phone) {
-      const digits = phone.replace(/\D/g, "");
-      const rows = await db
-        .select({ id: adminUsersTable.id, name: adminUsersTable.name, role: adminUsersTable.role })
-        .from(adminUsersTable)
-        .where(eq(adminUsersTable.phone, digits))
-        .limit(1);
-      if (rows.length) return rows[0];   // DB role is authoritative
-    }
-  } catch { /* ignore lookup errors */ }
-
-  return null;
+// The signed-in admin account. Tasks reference admin_users ids, so teacher logins never match.
+function resolveActor(req: Request): { id: number; name: string; role: string } | null {
+  const staff = staffOf(req);
+  return staff?.kind === "admin" ? { id: staff.id, name: staff.name, role: staff.role } : null;
 }
 
 function isSuperAdmin(actor: { role: string } | null): boolean {
@@ -74,7 +48,7 @@ function mapTask(t: typeof adminTasksTable.$inferSelect) {
 
 router.get("/", async (req, res) => {
   try {
-    const actor = await resolveActor(req);
+    const actor = resolveActor(req);
 
     if (!hasAdminTasksAccess(actor)) {
       return res.status(403).json({ error: "Admin or super_admin role required" });
@@ -114,7 +88,7 @@ router.get("/", async (req, res) => {
 
 router.post("/", async (req, res) => {
   try {
-    const actor = await resolveActor(req);
+    const actor = resolveActor(req);
 
     if (!actor) {
       return res.status(401).json({ error: "Authenticated actor required to create a task" });
@@ -210,7 +184,7 @@ async function canUpdateStatus(taskId: number, actor: { id: number; role: string
 router.put("/:id", async (req, res) => {
   try {
     const id    = parseInt(req.params.id);
-    const actor = await resolveActor(req);
+    const actor = resolveActor(req);
 
     if (!hasAdminTasksAccess(actor)) {
       return res.status(403).json({ error: "Admin or super_admin role required" });
@@ -264,7 +238,7 @@ router.put("/:id", async (req, res) => {
 router.patch("/:id/status", async (req, res) => {
   try {
     const id    = parseInt(req.params.id);
-    const actor = await resolveActor(req);
+    const actor = resolveActor(req);
 
     if (!hasAdminTasksAccess(actor)) {
       return res.status(403).json({ error: "Admin or super_admin role required" });
@@ -295,7 +269,7 @@ router.patch("/:id/status", async (req, res) => {
 router.delete("/:id", async (req, res) => {
   try {
     const id    = parseInt(req.params.id);
-    const actor = await resolveActor(req);
+    const actor = resolveActor(req);
 
     if (!hasAdminTasksAccess(actor)) {
       return res.status(403).json({ error: "Admin or super_admin role required" });

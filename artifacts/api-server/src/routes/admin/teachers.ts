@@ -10,15 +10,54 @@ import {
   teacherAssignmentsTable,
   adminUsersTable,
 } from "@workspace/db/schema";
-import { eq, sql, isNotNull } from "drizzle-orm";
+import { and, eq, sql, isNotNull } from "drizzle-orm";
+import { randomInt } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { writeAudit } from "../../lib/audit";
+import { isValidMemberEmail } from "../../lib/member-phone";
+import { staffOf, type Staff } from "../../lib/staff-session";
 
 function generatePin(): string {
-  return String(Math.floor(1000 + Math.random() * 9000));
+  return String(randomInt(1000, 10000));
 }
 
 const router: IRouter = Router();
+
+const digits = (value: string | null | undefined) => (value ?? "").replace(/\D/g, "");
+const invalidEmail = "Enter a valid email address. Sign-in codes are sent to it.";
+const outsideCourse = "You can manage only staff who work in your course and no other. Ask an administrator.";
+
+/** The courses each staff member works in, by course or section assignment. */
+async function coursesByTeacher(): Promise<Map<number, Set<number>>> {
+  const [byCourse, bySection] = await Promise.all([
+    db.select({ teacherId: teacherAssignmentsTable.teacherId, courseId: teacherAssignmentsTable.courseId }).from(teacherAssignmentsTable),
+    db.select({ teacherId: sectionAssignmentsTable.teacherId, courseId: courseLevelsTable.courseId })
+      .from(sectionAssignmentsTable)
+      .innerJoin(courseSectionsTable, eq(courseSectionsTable.id, sectionAssignmentsTable.sectionId))
+      .innerJoin(courseLevelsTable, eq(courseLevelsTable.id, courseSectionsTable.courseLevelId)),
+  ]);
+  const result = new Map<number, Set<number>>();
+  for (const { teacherId, courseId } of [...byCourse, ...bySection]) {
+    if (!result.has(teacherId)) result.set(teacherId, new Set());
+    result.get(teacherId)!.add(courseId);
+  }
+  return result;
+}
+
+/**
+ * Whom a staff member may edit or give a new PIN. Admins: everyone. Coordinators: people who work in
+ * their course and in no other, so they never gain a say over another course's teacher.
+ */
+async function manageable(staff: Staff): Promise<(teacherId: number) => boolean> {
+  if (staff.isAdmin) return () => true;
+  const own = staff.assignedCourseId;
+  if (own === null) return () => false;
+  const courses = await coursesByTeacher();
+  return teacherId => {
+    const works = courses.get(teacherId);
+    return works?.size === 1 && works.has(own);
+  };
+}
 
 // Build the full teacher list — combines section_assignments (specific section
 // assignments) and teacher_assignments (course-level assignments) so something
@@ -141,10 +180,18 @@ async function buildTeacherList() {
 // GET /api/admin/teachers
 router.get("/", async (req, res) => {
   try {
-    res.json(await buildTeacherList());
+    const staff = staffOf(req)!;
+    const list = await buildTeacherList();
+    // Teachers and operations managers get names and courses, not colleagues' contact details.
+    if (!staff.isAdmin && staff.role !== "course_coordinator") {
+      return res.json(list.map(({ id, name, category, status, courseNames, email }) =>
+        ({ id, name, category, status, courseNames, canMessage: !!email?.trim() })));
+    }
+    const canManage = await manageable(staff);
+    return res.json(list.map(teacher => ({ ...teacher, canMessage: !!teacher.email?.trim(), canManage: canManage(teacher.id) })));
   } catch (err) {
     req.log.error({ err }, "Failed to fetch teachers");
-    res.status(500).json({ error: "Failed to fetch teachers" });
+    return res.status(500).json({ error: "Failed to fetch teachers" });
   }
 });
 
@@ -173,6 +220,7 @@ router.post("/", async (req, res) => {
     if (!name?.trim())  return res.status(400).json({ error: "Name is required." });
     if (!email?.trim()) return res.status(400).json({ error: "Email is required." });
     if (!phone?.trim()) return res.status(400).json({ error: "Phone number is required." });
+    if (!isValidMemberEmail(email)) return res.status(400).json({ error: invalidEmail });
 
     const cleanPhone    = phone.trim().replace(/\D/g, "");
     const isAssistant   = category === "Assistant";
@@ -252,6 +300,26 @@ router.put("/:id/course-assignments", async (req, res) => {
     const id = parseInt(req.params.id);
     const courseIds: number[] = Array.isArray(req.body.courseIds) ? req.body.courseIds.map(Number) : [];
 
+    // Coordinators add or remove their own course only; the teacher's other courses are kept.
+    const staff = staffOf(req)!;
+    if (!staff.isAdmin) {
+      const ownCourse = staff.assignedCourseId;
+      const current = await db.select({ courseId: teacherAssignmentsTable.courseId })
+        .from(teacherAssignmentsTable).where(eq(teacherAssignmentsTable.teacherId, id));
+      const kept = new Set(current.map(row => row.courseId));
+      if (ownCourse === null || courseIds.some(courseId => courseId !== ownCourse && !kept.has(courseId))) {
+        return res.status(403).json({ error: "You can assign staff to your own course only." });
+      }
+      const wanted = courseIds.includes(ownCourse);
+      if (wanted && !kept.has(ownCourse)) {
+        await db.insert(teacherAssignmentsTable).values({ teacherId: id, courseId: ownCourse, levelFrom: 1, levelTo: 99 });
+      } else if (!wanted) {
+        await db.delete(teacherAssignmentsTable)
+          .where(and(eq(teacherAssignmentsTable.teacherId, id), eq(teacherAssignmentsTable.courseId, ownCourse)));
+      }
+      return res.json({ success: true });
+    }
+
     // Delete existing assignments
     await db.delete(teacherAssignmentsTable).where(eq(teacherAssignmentsTable.teacherId, id));
 
@@ -278,6 +346,7 @@ router.put("/:id", async (req, res) => {
     if (!name?.trim())  return res.status(400).json({ error: "Name is required." });
     if (!email?.trim()) return res.status(400).json({ error: "Email is required." });
     if (!phone?.trim()) return res.status(400).json({ error: "Phone number is required." });
+    if (!isValidMemberEmail(email)) return res.status(400).json({ error: invalidEmail });
 
     const cleanPhone    = phone.trim().replace(/\D/g, "");
     const isAssistant   = category === "Assistant";
@@ -285,7 +354,21 @@ router.put("/:id", async (req, res) => {
 
     // Get old phone so we can update the portal user record
     const [existing] = await db.select().from(teachersTable).where(eq(teachersTable.id, id));
-    const oldCleanPhone = existing?.phone?.replace(/\D/g, "") ?? null;
+    if (!existing) return res.status(404).json({ error: "Staff member not found." });
+    const oldCleanPhone = existing.phone?.replace(/\D/g, "") ?? null;
+
+    const staff = staffOf(req)!;
+    if (!staff.isAdmin) {
+      const canManage = await manageable(staff);
+      if (!canManage(id)) return res.status(403).json({ error: outsideCourse });
+      // The phone is the username and the email receives the sign-in code.
+      if (cleanPhone !== digits(existing.phone) || email.trim().toLowerCase() !== existing.email?.trim().toLowerCase()) {
+        return res.status(403).json({ error: "Only an administrator can change a staff member's phone or email, because they are used to sign in." });
+      }
+      const pairedId = isAssistant ? (linkedTeacherId ? parseInt(linkedTeacherId) : null)
+        : parsedAssistantId !== existing.assistantId ? parsedAssistantId : null;
+      if (pairedId !== null && !canManage(pairedId)) return res.status(403).json({ error: outsideCourse });
+    }
 
     await db
       .update(teachersTable)
@@ -337,7 +420,7 @@ router.put("/:id", async (req, res) => {
       actionType:     "Edit",
       entityName:     name.trim(),
       entityId:       id,
-      previousValue:  existing ? { name: existing.name, email: existing.email, phone: existing.phone, category: existing.category } : undefined,
+      previousValue:  { name: existing.name, email: existing.email, phone: existing.phone, category: existing.category },
       newValue:       { name: name.trim(), email: email.trim(), phone: phone.trim(), category: category || "Teacher" },
       curriculumYear: curriculumYear?.trim() || null,
     });
@@ -355,6 +438,7 @@ router.post("/:id/reset-pin", async (req, res) => {
     const id = parseInt(req.params.id);
     const [teacher] = await db.select().from(teachersTable).where(eq(teachersTable.id, id));
     if (!teacher) return res.status(404).json({ error: "Teacher not found." });
+    if (!(await manageable(staffOf(req)!))(id)) return res.status(403).json({ error: outsideCourse });
 
     const cleanPhone = (teacher.phone ?? "").replace(/\D/g, "");
     if (!cleanPhone) return res.status(400).json({ error: "Teacher has no phone number on record." });
@@ -371,6 +455,7 @@ router.post("/:id/reset-pin", async (req, res) => {
         set:    { pinHash, name: teacher.name, role, loginAttempts: 0, lockedUntil: null },
       });
 
+    await writeAudit(req, { moduleName: "Staff Management", actionType: "Edit", entityName: teacher.name, entityId: id, newValue: { pinReset: true } });
     res.json({ pin });
   } catch (err) {
     req.log.error({ err }, "Failed to reset PIN");

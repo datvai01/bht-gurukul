@@ -3,10 +3,10 @@ import { db } from "@workspace/db";
 import {
   weeklyUpdatesTable,
   studentsTable,
-  membersTable,
   enrollmentsTable,
 } from "@workspace/db/schema";
 import { eq, desc, inArray, or, sql } from "drizzle-orm";
+import { verifiedMember } from "../lib/public-member-access";
 
 const router: IRouter = Router();
 
@@ -39,12 +39,14 @@ function mapUpdate(u: typeof weeklyUpdatesTable.$inferSelect) {
   };
 }
 
-// GET /api/weekly-updates — public, Published records
-// Optional: ?phone=6145550123  → filters to updates relevant to that parent's enrolled children
+// GET /api/weekly-updates — published updates for the classes of the verified parent's children.
+// The parent is identified by the emailed-code cookie (public_member_access), never by a phone
+// number in the request.
 router.get("/", async (req, res) => {
   try {
-    const rawPhone = (req.query.phone as string | undefined)?.trim();
-    const normalized = rawPhone ? rawPhone.replace(/\D/g, "") : null;
+    const member = await verifiedMember(req);
+    if (!member) return res.status(401).json({ error: "Verify your membership to see class updates." });
+    const normalized = member.phone;
 
     // Fetch all published updates
     const allUpdates = await db
@@ -53,22 +55,15 @@ router.get("/", async (req, res) => {
       .where(eq(weeklyUpdatesTable.status, "Published"))
       .orderBy(desc(weeklyUpdatesTable.weekStart));
 
-    // If no phone supplied, return everything (e.g. admin preview / old callers)
-    if (!normalized || normalized.length < 7) {
-      return res.json(allUpdates.map(mapUpdate));
-    }
-
     // ── Resolve parent's enrolled levels / sections ──────────────────────────
 
-    // Find all students linked to this phone number.
-    // Three lookup paths: member phone, mother's phone, father's phone.
+    // The member's own students, and students who list this phone for a parent.
     const matchedStudents = await db
       .select({ id: studentsTable.id })
       .from(studentsTable)
-      .leftJoin(membersTable, eq(studentsTable.memberId, membersTable.id))
       .where(
         or(
-          sql`regexp_replace(${membersTable.phone},   '[^0-9]', '', 'g') = ${normalized}`,
+          eq(studentsTable.memberId, member.memberId),
           sql`regexp_replace(${studentsTable.motherPhone}, '[^0-9]', '', 'g') = ${normalized}`,
           sql`regexp_replace(${studentsTable.fatherPhone}, '[^0-9]', '', 'g') = ${normalized}`,
         )

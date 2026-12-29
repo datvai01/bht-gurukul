@@ -1,6 +1,7 @@
 import { db } from "@workspace/db";
 import { auditLogsTable } from "@workspace/db/schema";
 import type { Request } from "express";
+import { staffOf } from "./staff-session";
 
 export type AuditModule =
   | "Student Registration"
@@ -30,18 +31,15 @@ export interface AuditOpts {
   previousValue?: unknown;
   newValue?:      unknown;
   curriculumYear?: string | null;
-  // The verified admin session, when the route has one. Used instead of the client's
-  // X-User-* headers, which the browser can set to anything.
+  // Overrides the signed-in staff member, for routes that already loaded the admin.
   actor?:         { name: string; role: string };
 }
 
+/** Who is acting: the signed-in staff member, or a parent using the registration form. */
 export function getAdminInfo(req: Request): { adminName: string; adminRole: string } {
-  const name =
-    (req.headers["x-user-name"]  as string | undefined) ||
-    (req.headers["x-user-email"] as string | undefined) ||
-    "Admin";
-  const role = (req.headers["x-user-role"] as string | undefined) || "admin";
-  return { adminName: name, adminRole: role };
+  const staff = staffOf(req);
+  if (!staff) return { adminName: "Online registration", adminRole: "parent" };
+  return { adminName: staff.name, adminRole: staff.role === "super_admin" ? "admin" : staff.role };
 }
 
 export async function writeAudit(req: Request, opts: AuditOpts): Promise<void> {
@@ -54,7 +52,9 @@ export async function writeAudit(req: Request, opts: AuditOpts): Promise<void> {
         ?.split(",")[0]
         ?.trim() ?? (req.socket?.remoteAddress ?? null);
 
+    const staff = staffOf(req);
     await db.insert(auditLogsTable).values({
+      adminUserId:    staff?.kind === "admin" ? staff.id : null,
       adminName,
       userRole:       adminRole,
       moduleName:     opts.moduleName,

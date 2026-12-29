@@ -8,6 +8,9 @@ export function templeYear(date: Date = new Date()): number {
   return Number(templeYearFormatter.format(date));
 }
 
+// Permanent membership types never expire; the server records them as paid through this year.
+export const PERMANENT_MEMBERSHIP_YEAR = 2099;
+
 // A membership ends on December 31 of its start year, or of a later year the
 // member has already paid for in advance (members.membership_year).
 export function membershipEndYear(start: Date, paidThroughYear?: number | null): number {

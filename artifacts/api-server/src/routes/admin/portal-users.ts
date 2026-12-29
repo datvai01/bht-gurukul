@@ -1,4 +1,5 @@
 import { Router, type IRouter } from "express";
+import { randomInt } from "node:crypto";
 import bcrypt from "bcryptjs";
 import { db } from "@workspace/db";
 import { portalUsersTable } from "@workspace/db/schema";
@@ -7,7 +8,7 @@ import { eq, desc } from "drizzle-orm";
 const router: IRouter = Router();
 
 function generatePin(): string {
-  return String(Math.floor(1000 + Math.random() * 9000));
+  return String(randomInt(1000, 10000));
 }
 
 function safeUser(u: typeof portalUsersTable.$inferSelect) {

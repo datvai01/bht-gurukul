@@ -2,7 +2,6 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import { X, Send, ChevronDown } from "lucide-react";
 import { useLocation } from "wouter";
 import { useListCourses, useListAnnouncements, useListEvents } from "@workspace/api-client-react";
-import { adminApi } from "@/lib/adminApi";
 
 type MessageItem = {
   id: number;
@@ -60,7 +59,7 @@ function buildResponse(input: string, live: LiveData): string {
     q.includes("class update") ||
     (q.includes("parent") && (q.includes("access") || q.includes("check") || q.includes("view") || q.includes("portal")))
   ) {
-    return `👨‍👩‍👧 The Parent Portal gives enrolled families access to:\n\n📰 Weekly class updates from teachers\n(highlights, homework, reminders, upcoming topics)\n\nHow to access:\n1. Click 'Parents Portal' on the website\n2. Click 'View Weekly Updates'\n3. Solve the quick captcha\n4. Enter your registered phone number\n5. Browse updates filtered by course\n\n🔴 High Priority updates are flagged so you never miss urgent notices!\n\nContact us at gurukul@bhtohio.org if your phone number is not recognised.`;
+    return `👨‍👩‍👧 The Parent Portal gives enrolled families access to:\n\n📰 Weekly class updates from teachers\n(highlights, homework, reminders, upcoming topics)\n\nHow to access:\n1. Click 'Parents Portal' on the website\n2. Click 'View Weekly Updates'\n3. Solve the quick captcha\n4. Enter your registered phone number\n5. Enter the code we email to you\n6. Browse updates filtered by course\n\n🔴 High Priority updates are flagged so you never miss urgent notices!\n\nContact us at gurukul@bhtohio.org if your phone number is not recognised.`;
   }
 
   // Courses
@@ -149,17 +148,6 @@ export function NaradJi() {
   const { data: rawCourses = [] } = useListCourses();
   const { data: rawAnnouncements = [] } = useListAnnouncements();
   const { data: rawEvents = [] } = useListEvents();
-  const [rawTeachers, setRawTeachers] = useState<{ name: string; assignedCourse: string }[]>([]);
-
-  useEffect(() => {
-    adminApi.teachers.list()
-      .then((data) => {
-        const ts = (data as { name: string; assignedCourse: string }[])
-          .filter((t) => (t as { status?: string }).status !== "Inactive");
-        setRawTeachers(ts);
-      })
-      .catch(() => {/* non-critical */});
-  }, []);
 
   const liveData: LiveData = {
     courses: rawCourses.map((c) => ({
@@ -176,7 +164,10 @@ export function NaradJi() {
       date:  (e as { date: string }).date,
       time:  (e as { time: string }).time,
     })),
-    teachers: rawTeachers,
+    // Only the instructor names already shown on the public Courses page
+    teachers: rawCourses
+      .map((c) => ({ name: (c as { instructor?: string }).instructor ?? "", assignedCourse: (c as { name: string }).name }))
+      .filter((t) => t.name && t.name !== "TBD"),
   };
 
   const pagesWithBubble = ["/", "/students-corner"];

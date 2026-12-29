@@ -1,26 +1,18 @@
 const BASE = "/api/admin";
 const AUTH_KEY = "gurukul_admin_auth_v2";
 
-function getAuthHeaders(): Record<string, string> {
-  try {
-    const raw = localStorage.getItem(AUTH_KEY);
-    if (!raw) return {};
-    const user = JSON.parse(raw) as { email?: string; phone?: string; role?: string; displayName?: string; name?: string };
-    const headers: Record<string, string> = {};
-    if (user.email)                              headers["X-User-Email"] = user.email;
-    if (user.phone)                              headers["X-User-Phone"] = user.phone;
-    if (user.role)                               headers["X-User-Role"]  = user.role;
-    const name = user.displayName || user.name;
-    if (name)                                    headers["X-User-Name"]  = name;
-    return headers;
-  } catch {
-    return {};
+// Fired when the server says nobody is signed in any more; AuthContext returns to the login page.
+export const SESSION_ENDED_EVENT = "gurukul:session-ended";
+
+function noteEndedSession(status: number, code: unknown) {
+  if (status === 401 && code === "session-required" && localStorage.getItem(AUTH_KEY)) {
+    window.dispatchEvent(new Event(SESSION_ENDED_EVENT));
   }
 }
 
+// The server identifies staff from their signed session cookie; nothing about the user is sent here.
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
-  const authHeaders = getAuthHeaders();
-  const headers: Record<string, string> = { ...authHeaders };
+  const headers: Record<string, string> = {};
   if (body) headers["Content-Type"] = "application/json";
 
   const res = await fetch(`${BASE}${path}`, {
@@ -31,8 +23,9 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   });
   if (!res.ok) {
     const err = await res.json().catch(() => ({ error: res.statusText }));
+    noteEndedSession(res.status, err.code);
     const error = new Error(err.error ?? `Request failed: ${res.status}`);
-    Object.assign(error, { status: res.status, code: typeof err.code === "string" ? err.code : undefined });
+    Object.assign(error, { status: res.status, code: typeof err.code === "string" ? err.code : undefined, fields: err.fields });
     throw error;
   }
   return res.json();
@@ -132,9 +125,7 @@ export const adminApi = {
     }) =>
       request<{ success: boolean }>("PATCH", `/students/${code}/subjects`, data),
     setStatus:     (code: string, isActive: boolean) => request("PATCH", `/students/${code}/status`, { isActive }),
-    remove:        (code: string) => request("DELETE", `/students/${code}`),
     bulkSetStatus: (codes: string[], isActive: boolean) => request("PATCH", "/students/bulk/status", { codes, isActive }),
-    bulkDelete:    (codes: string[]) => request("DELETE", "/students/bulk", { codes }),
     assignSection: (enrollmentId: number, sectionId: number | null) =>
       request("PATCH", `/students/enrollments/${enrollmentId}/section`, { sectionId }),
     // Record payment of a one-time student fee (e.g. the Bag & Supplies fee).
@@ -186,7 +177,7 @@ export const adminApi = {
       request<{ success: true; maskedEmail: string }>("POST", "/members/email-verification/request", data),
     verifyEmailCode: (data: { phone: string; email?: string; identifier?: string; code: string; memberType: "existing" | "new" }) =>
       request<{ success: true; memberExists: boolean }>("POST", "/members/email-verification/verify", data),
-    lookup: (phone: string, email?: string) => request<{ id: number; memberCode: string | null; memberContextToken: string; name: string | null; email: string | null; phone: string | null; employer: string | null; address: string | null; membershipYear: number | null; createdAt: string; validationStatus: string | null; memFeeStatus: string | null; memFeePaid: number; memFeeDue: number }>("POST", "/members/lookup", email ? { phone, email } : { phone }),
+    lookup: (phone: string, email?: string) => request<{ id: number; memberCode: string | null; memberContextToken: string; name: string | null; email: string | null; phone: string | null; employer: string | null; address: string | null; membershipYear: number | null; createdAt: string; validationStatus: string | null; membershipFee: number | null; memFeeStatus: string | null; memFeePaid: number; memFeeDue: number }>("POST", "/members/lookup", email ? { phone, email } : { phone }),
     list: (params?: Record<string, string>) => {
       const qs = params ? "?" + new URLSearchParams(params).toString() : "";
       return request<{
@@ -212,10 +203,8 @@ export const adminApi = {
       fatherName: string | null; fatherPhone: string | null; fatherEmail: string | null; fatherEmployer: string | null;
       address: string | null; volunteerParent: boolean | null; volunteerArea: string | null;
     }>>("GET", `/members/${memberId}/students`),
-    create: (data: { firstName: string; lastName: string; phone?: string | null; email?: string | null; employer?: string | null; address?: string; isExistingMember?: boolean; policyAgreed?: boolean; membershipYear?: number | null; memberType?: "new" }) =>
-      request<{ id: number; memberCode: string | null; isExistingMember: boolean; firstName: string | null; lastName: string | null; name: string | null; email: string | null; phone: string | null; employer: string | null; address: string | null; createdAt: string }>("POST", "/members", data),
-    fullUpdate: (id: number, data: { firstName: string; lastName: string; email?: string | null; phone?: string | null; isExistingMember?: boolean; policyAgreed?: boolean; membershipYear?: number | null; address?: string | null }) =>
-      request("PUT", `/members/${id}`, data),
+    create: (data: MemberFormInput) => request<{ id: number; memberCode: string | null }>("POST", "/members", data),
+    fullUpdate: (id: number, data: MemberFormInput) => request("PUT", `/members/${id}`, data),
     patch: (id: number, data: unknown) => request("PATCH", `/members/${id}`, data),
     renew: (id: number, paymentData?: {
       amountDue?:    number;
@@ -232,6 +221,7 @@ export const adminApi = {
       paymentStatus: "Paid" | "Pending" | "Overdue";
       paymentMethod: string | null; receiptId: string | null;
       paymentDate: string | null; notes: string | null;
+      cashAmount: string | null; checkAmount: string | null; creditAmount: string | null;
     } | null>("GET", `/members/${id}/membership-payment`),
     upsertMembershipPayment: (id: number, data: {
       membershipYear?: number;
@@ -242,6 +232,9 @@ export const adminApi = {
       receiptId?:      string | null;
       paymentDate?:    string | null;
       notes?:          string | null;
+      cashAmount?:     number | null;
+      checkAmount?:    number | null;
+      creditAmount?:   number | null;
     }) => request("POST", `/members/${id}/membership-payment`, data),
     validate: (id: number, data: {
       idCardTypeSeen: string;
@@ -249,7 +242,6 @@ export const adminApi = {
       idCardIssuingAuthority?: string;
       validationNotes?: string;
     }) => request("PATCH", `/members/${id}/validate`, data),
-    remove: (id: number) => request("DELETE", `/members/${id}`),
   },
   backfill: {
     linkMembers: () => request<{ created: number; linked: number; reusedExisting: number; totalStudentsFixed: number }>("POST", "/backfill/members", {}),
@@ -331,8 +323,8 @@ export const adminApi = {
     resetPin:         (id: number, data?: unknown) => request("PATCH", `/admin-users/${id}/reset-pin`, data ?? {}),
     setStatus:        (id: number, status: string) => request("PATCH", `/admin-users/${id}/status`, { status }),
     remove:           (id: number) => request("DELETE", `/admin-users/${id}`),
-    changeSuperAdminPassword: (overridePin: string, newPassword: string) =>
-      request("POST", "/admin-users/super-admin/change-password", { overridePin, newPassword }),
+    changeSuperAdminPassword: (currentPassword: string, newPassword: string) =>
+      request("POST", "/admin-users/super-admin/change-password", { currentPassword, newPassword }),
   },
   settings: {
     getAll:  () => request<Record<string, string>>("GET", "/settings"),
@@ -420,6 +412,84 @@ export const adminApi = {
     test: (to?: string) =>
       request<{ ok: boolean; to: string; route: string; note?: string }>("POST", "/email-settings/test", to ? { to } : {}),
   },
+  // Settings → Payments: membership types, their fees, and what new members pay.
+  membershipFees: {
+    get:    () => request<MembershipFeeSettings>("GET", "/membership-tiers"),
+    add:    (data: MembershipTypeInput) => request<MembershipFeeSettings>("POST", "/membership-tiers", data),
+    update: (id: number, data: MembershipTypeInput) => request<MembershipFeeSettings>("PUT", `/membership-tiers/${id}`, data),
+    remove: (id: number) => request<MembershipFeeSettings>("DELETE", `/membership-tiers/${id}`),
+    setRegistration: (data: { tierId: number } | { tierId: null; fixedFee: number }) =>
+      request<MembershipFeeSettings>("PUT", "/membership-tiers/registration", data),
+  },
+  // Members and students together: linked delete, and bulk update from an Excel file.
+  records: {
+    previewDelete: (data: DeletionRequest) => request<DeletionPlan>("POST", "/records/delete-preview", data),
+    delete: (data: DeletionRequest & { confirmation: string }) =>
+      request<{ success: boolean; deletedMembers: number; deletedStudents: number }>("POST", "/records/delete", data),
+    bulkGuide: () => request<BulkGuide>("GET", "/records/bulk/guide"),
+    bulkFile: async (data: { memberIds?: number[]; blank?: boolean }): Promise<Blob> => {
+      const res = await fetch(`${BASE}/records/bulk/file`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data), credentials: "same-origin",
+      });
+      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? "Could not create the file.");
+      return res.blob();
+    },
+    bulkPreview: (file: File) => uploadWorkbook<BulkPreview>("/records/bulk/preview", file),
+    bulkApply: (file: File, digest: string) =>
+      uploadWorkbook<{ success: boolean; summary: BulkPreview["summary"] }>(`/records/bulk/apply?digest=${digest}`, file),
+  },
+};
+
+async function uploadWorkbook<T>(path: string, file: File): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file, credentials: "same-origin",
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) noteEndedSession(res.status, body.code);
+  if (!res.ok) throw Object.assign(new Error(body.error ?? "The file could not be processed."), { status: res.status });
+  return body as T;
+}
+
+export type MemberFormInput = {
+  firstName?: string; lastName?: string; email?: string; phone?: string; employer?: string | null;
+  tierId?: number | null; membershipYear?: number | null; membershipStartDate?: string | null;
+  addressLine1?: string | null; addressLine2?: string | null; city?: string | null; state?: string | null; postalCode?: string | null;
+  spouseFirstName?: string | null; spouseLastName?: string | null; spouseEmail?: string | null; spousePhone?: string | null;
+  pledgeAmount?: string | null; bylawsAffirmed?: boolean | null; affirmationSignature?: string | null; affirmationDate?: string | null;
+  isExistingMember?: boolean; policyAgreed?: boolean;
+};
+
+export type MembershipTypeInput = {
+  name: string; category: "annual" | "lifetime"; fee: number | null; payableWithinYears: number | null; isActive: boolean;
+};
+export type MembershipType = MembershipTypeInput & { id: number; sortOrder: number; memberCount: number };
+export type MembershipFeeSettings = {
+  tiers: MembershipType[];
+  registrationTierId: number | null;
+  fixedFee: number | null;
+  registrationFee: number | null;
+};
+
+export type DeletionRequest = { memberIds?: number[]; studentCodes?: string[]; deleteLinkedMembers?: boolean };
+export type DeletionPlan = {
+  members: { id: number; memberCode: string | null; name: string; permanent: boolean }[];
+  students: { id: number; studentCode: string; name: string; memberId: number | null }[];
+  keptMembers: { id: number; name: string; otherStudents: number }[];
+  recordedPayments: number;
+  confirmation: string;
+};
+
+type BulkColumn = { header: string; required: boolean; guide: string; example: string };
+export type BulkGuide = { rules: string[]; clearWord: string; members: BulkColumn[]; students: BulkColumn[] };
+type BulkCounts = { add: number; update: number; none: number; error: number };
+export type BulkPreview = {
+  summary: { members: BulkCounts; students: BulkCounts };
+  rows: {
+    sheet: "Members" | "Students"; row: number; label: string; action: "add" | "update" | "none" | "error";
+    changes: { field: string; from: string; to: string }[]; errors: string[]; warnings: string[];
+  }[];
+  notes: string[];
+  digest: string;
 };
 
 export type EmailSettingsInput = {

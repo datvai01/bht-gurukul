@@ -9,7 +9,7 @@ from the Drizzle schema in `lib/db/src/schema/`. It contains no table data or cr
 |------|-------------|
 | `schema.sql` | Full database schema — enums, tables, foreign keys, unique constraints and indexes |
 
-## Tables (34)
+## Tables (35)
 
 ### Core Gurukul
 | Table | Purpose |
@@ -48,6 +48,7 @@ from the Drizzle schema in `lib/db/src/schema/`. It contains no table data or cr
 | `announcements` | Admin announcements (shown on public site and teacher portal) |
 | `events` | Gurukul events calendar |
 | `admin_messages` | In-portal messages sent by admins to teachers / parents |
+| `admin_message_recipients` | Parents (and children) each message was sent to; parents see only their own messages |
 | `parent_notifications` | Notification log for parent-facing communications |
 | `bulk_emails` | "Send Email" from Student / Member Management: one row per send (email audit log) |
 | `bulk_email_recipients` | Per-address delivery status for each send (used to retry failures only) |
@@ -57,7 +58,7 @@ from the Drizzle schema in `lib/db/src/schema/`. It contains no table data or cr
 ### Membership & Finance
 | Table | Purpose |
 |-------|---------|
-| `members` | Temple membership records (first/last name, address, spouse, validation) |
+| `members` | Temple membership records (first/last name, address, spouse, validation, form affirmation) |
 | `membership_tiers` | Membership types (annual and lifetime tiers) |
 | `membership_payments` | One membership fee row per member per year (with discount) |
 | `payments` | Student course fee records |

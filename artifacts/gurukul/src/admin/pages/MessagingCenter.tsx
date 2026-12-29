@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { adminApi } from "@/lib/adminApi";
+import { useAuth } from "../AuthContext";
 import { usePortalSettings } from "../contexts/PortalSettingsContext";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -105,7 +106,11 @@ type Tab = "announcements" | "compose" | "inbox" | "history" | "testimonials";
 // ─── Main Component ───────────────────────────────────────────────────────────
 
 export default function MessagingCenter() {
-  const [tab, setTab] = useState<Tab>("announcements");
+  // Teachers write to their own families; the website's announcements and testimonials, the contact
+  // inbox and the sent history belong to admins and coordinators (the server enforces the same).
+  const { user } = useAuth();
+  const composeOnly = user?.role === "teacher";
+  const [tab, setTab] = useState<Tab>(composeOnly ? "compose" : "announcements");
 
   // ── Messaging: Filters ──
   const [filterCourse,     setFilterCourse]     = useState("All");
@@ -120,9 +125,9 @@ export default function MessagingCenter() {
   const [sendTo, setSendTo] = useState<"parents" | "teachers" | "both">("parents");
 
   // ── Messaging: Teachers ──
-  type TeacherBasic = { id: number; name: string; email: string };
+  type TeacherBasic = { id: number; name: string; email?: string; canMessage: boolean }; // email: admins and coordinators only
   const [teacherList,           setTeacherList]           = useState<TeacherBasic[]>([]);
-  const [selectedTeacherEmails, setSelectedTeacherEmails] = useState<Set<string>>(new Set());
+  const [selectedTeacherIds,    setSelectedTeacherIds]    = useState<Set<number>>(new Set());
   const [showTeachers,          setShowTeachers]          = useState(false);
 
   // ── Messaging: Recipients ──
@@ -186,13 +191,14 @@ export default function MessagingCenter() {
   // ── Load on mount ──
   useEffect(() => {
     adminApi.messaging.employers().then(list => setEmployers(list as string[])).catch(() => {});
-    adminApi.messaging.inbox().then(d => setInboxMessages(d as InboxMessage[])).catch(() => {});
     adminApi.messaging.dailyStats().then(d => setDailyStats(d)).catch(() => {});
     adminApi.teachers.list().then(d => {
-      const list = (d as TeacherBasic[]).filter(t => !!t.email);
+      const list = (d as TeacherBasic[]).filter(t => t.canMessage);
       setTeacherList(list);
-      setSelectedTeacherEmails(new Set(list.map(t => t.email)));
+      setSelectedTeacherIds(new Set(list.map(t => t.id)));
     }).catch(() => {});
+    if (composeOnly) return;
+    adminApi.messaging.inbox().then(d => setInboxMessages(d as InboxMessage[])).catch(() => {});
     // Announcements
     adminApi.announcements.list()
       .then(d => setAnnItems(d as Announcement[]))
@@ -233,11 +239,11 @@ export default function MessagingCenter() {
   function selectAll()   { setSelectedEmails(new Set(recipients.map(recipientKey))); }
   function deselectAll() { setSelectedEmails(new Set()); }
 
-  function toggleTeacher(email: string) {
-    setSelectedTeacherEmails(prev => { const n = new Set(prev); n.has(email) ? n.delete(email) : n.add(email); return n; });
+  function toggleTeacher(id: number) {
+    setSelectedTeacherIds(prev => { const n = new Set(prev); n.has(id) ? n.delete(id) : n.add(id); return n; });
   }
-  function selectAllTeachers()   { setSelectedTeacherEmails(new Set(teacherList.map(t => t.email))); }
-  function deselectAllTeachers() { setSelectedTeacherEmails(new Set()); }
+  function selectAllTeachers()   { setSelectedTeacherIds(new Set(teacherList.map(t => t.id))); }
+  function deselectAllTeachers() { setSelectedTeacherIds(new Set()); }
 
   async function handleSend() {
     if (!subject.trim()) { alert("Please enter a subject."); return; }
@@ -248,13 +254,12 @@ export default function MessagingCenter() {
           .map(r => ({ name: r.name, email: r.email, phone: r.phone, studentName: r.studentName }))
       : [];
 
-    const teacherR = sendTo !== "parents"
-      ? teacherList.filter(t => selectedTeacherEmails.has(t.email))
-          .map(t => ({ name: t.name, email: t.email, phone: "", studentName: "" }))
+    const teacherIds = sendTo !== "parents"
+      ? teacherList.filter(t => selectedTeacherIds.has(t.id)).map(t => t.id)
       : [];
 
-    const allR = [...parentR, ...teacherR];
-    if (!allR.length) { alert("No recipients selected."); return; }
+    const total = parentR.length + teacherIds.length;
+    if (!total) { alert("No recipients selected."); return; }
 
     // Broadcast security: > 10 parents requires secondary admin credentials (entered inline)
     const requiresSecondary = parentR.length > 10;
@@ -264,23 +269,14 @@ export default function MessagingCenter() {
     }
     setBroadcastAuthError("");
 
-    // If ALL teachers are selected → null (broadcast). Only specify emails for a subset.
-    const selectedTeacherList = teacherList.filter(t => selectedTeacherEmails.has(t.email));
-    const allTeachersSelected = selectedTeacherList.length === teacherList.length && teacherList.length > 0;
-    const chosenTeacherEmails = sendTo !== "parents"
-      ? (allTeachersSelected ? undefined : selectedTeacherList.map(t => t.email).join(","))
-      : undefined;
-
     setSending(true);
     setSendResult(null);
     try {
       const result = await adminApi.messaging.send({
-        subject, body, recipients: allR, audienceType: sendTo,
-        teacherEmails: chosenTeacherEmails,
+        subject, body, recipients: parentR, teacherIds, audienceType: sendTo,
         filterCourse:     filterCourse !== "All" ? filterCourse : undefined,
         filterCurricYear: filterCurricYear !== "All" ? filterCurricYear : undefined,
         filterEmployer:   filterEmployer !== "All" ? filterEmployer : undefined,
-        parentRecipientCount: parentR.length,
         secondaryAdminCredential: requiresSecondary ? broadcastCredential.trim() : undefined,
         secondaryAdminSecret:     requiresSecondary ? broadcastSecret.trim()     : undefined,
       }) as { success: boolean; sent: number; failed: number; message: string; smtpConfigured: boolean };
@@ -296,7 +292,7 @@ export default function MessagingCenter() {
       if (requiresSecondary && msg.toLowerCase().includes("verification")) {
         setBroadcastAuthError(msg);
       } else {
-        setSendResult({ success: false, sent: 0, failed: allR.length, message: msg, smtpConfigured: false });
+        setSendResult({ success: false, sent: 0, failed: total, message: msg, smtpConfigured: false });
       }
     } finally {
       setSending(false);
@@ -346,7 +342,7 @@ export default function MessagingCenter() {
   const unreadCount = inboxMessages.filter(m => !m.isRead).length;
   const selectedCount        = recipients.filter(r => selectedEmails.has(recipientKey(r))).length;
   const requiresBroadcastAuth = sendTo !== "teachers" && selectedCount > 10;
-  const selectedTeacherCount = teacherList.filter(t => selectedTeacherEmails.has(t.email)).length;
+  const selectedTeacherCount = teacherList.filter(t => selectedTeacherIds.has(t.id)).length;
   const totalSelectedCount   = (sendTo !== "teachers" ? selectedCount : 0)
                              + (sendTo !== "parents"  ? selectedTeacherCount : 0);
 
@@ -496,7 +492,7 @@ export default function MessagingCenter() {
             { id: "history",      label: "History",       icon: Clock,    badge: null },
             { id: "testimonials", label: "Testimonials",  icon: Quote,
               badge: `${activeTestCount}/3` },
-          ] as const).map(({ id, label, icon: Icon, badge }) => (
+          ] as const).filter(({ id }) => !composeOnly || id === "compose").map(({ id, label, icon: Icon, badge }) => (
             <button
               key={id}
               onClick={() => setTab(id as Tab)}
@@ -853,13 +849,13 @@ export default function MessagingCenter() {
                       {showTeachers && (
                         <ul className="max-h-64 overflow-y-auto divide-y divide-border">
                           {teacherList.map(t => (
-                            <li key={t.email} className="flex items-center gap-3 px-5 py-3 hover:bg-gray-50">
-                              <input type="checkbox" checked={selectedTeacherEmails.has(t.email)}
-                                onChange={() => toggleTeacher(t.email)}
+                            <li key={t.id} className="flex items-center gap-3 px-5 py-3 hover:bg-gray-50">
+                              <input type="checkbox" checked={selectedTeacherIds.has(t.id)}
+                                onChange={() => toggleTeacher(t.id)}
                                 className="accent-primary w-4 h-4 shrink-0" />
                               <div className="min-w-0">
                                 <p className="text-sm font-medium text-secondary truncate">{t.name}</p>
-                                <p className="text-xs text-muted-foreground truncate">{t.email}</p>
+                                {t.email && <p className="text-xs text-muted-foreground truncate">{t.email}</p>}
                               </div>
                             </li>
                           ))}

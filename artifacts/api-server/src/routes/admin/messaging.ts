@@ -3,185 +3,57 @@ import bcrypt from "bcryptjs";
 import { writeAudit } from "../../lib/audit";
 import { db } from "@workspace/db";
 import {
-  studentsTable,
-  enrollmentsTable,
-  courseLevelsTable,
-  coursesTable,
+  adminMessageRecipientsTable,
   adminMessagesTable,
   adminUsersTable,
   contactsTable,
   teachersTable,
 } from "@workspace/db/schema";
-import { eq, asc, isNotNull, sql, desc } from "drizzle-orm";
+import { eq, isNotNull, sql, desc } from "drizzle-orm";
+import { adminAttemptKey, clearAttempts, startAttempt, throttleMessage } from "../../lib/login-throttle";
+import { contactKey, parentContacts, parentEmployers, type ParentContact } from "../../lib/message-recipients";
+import { staffOf, type Staff } from "../../lib/staff-session";
 
 const router: IRouter = Router();
 
 const BROADCAST_SUPER_ADMIN_EMAIL = "admin@gurukul.org";
 
 /**
- * Validates that the supplied credential+secret belong to a *different* active admin
- * with admin or super_admin privileges.
- *
- * Credential rules (mirrors /api/auth/admin-login):
- *   - "admin@gurukul.org"   → super admin  (email + password, bcrypt)
- *   - 10-digit phone number → regular admin (phone + 4-digit PIN, bcrypt)
- *
- * Returns true only if ALL of these hold:
- *   1. Account exists and is active
- *   2. Role is "admin" or "super_admin"
- *   3. Credential is NOT the same person as the current sender
- *   4. Secret passes bcrypt verification
+ * Second approval for large broadcasts: another active admin enters their own sign-in
+ * (admin@gurukul.org + password, or phone + 4-digit PIN). The sender cannot approve themselves.
+ * Returns null when approved, otherwise the message to show.
  */
-async function validateSecondaryAdmin(
-  credential: string,
-  secret: string,
-  senderEmail: string,
-  senderPhone: string,
-): Promise<boolean> {
-  try {
-    const isSuperAdminAttempt = credential.toLowerCase().trim() === BROADCAST_SUPER_ADMIN_EMAIL;
+async function secondApprovalError(sender: Staff, credential: string, secret: string): Promise<string | null> {
+  const failed = "Additional admin verification failed. Please enter valid credentials for another active admin.";
+  const isSuper = credential.toLowerCase() === BROADCAST_SUPER_ADMIN_EMAIL;
+  const phone = credential.replace(/\D/g, "");
+  if (!isSuper && (phone.length !== 10 || !/^\d{4}$/.test(secret))) return failed;
 
-    if (isSuperAdminAttempt) {
-      // Prevent sender from being their own second approver
-      if (senderEmail.toLowerCase().trim() === BROADCAST_SUPER_ADMIN_EMAIL) return false;
+  // Shares the sign-in limit, so this cannot be used to guess another admin's PIN.
+  const key = adminAttemptKey(isSuper ? "super" : phone);
+  const wait = startAttempt(key);
+  if (wait) return throttleMessage(wait);
 
-      const [sa] = await db
-        .select()
-        .from(adminUsersTable)
-        .where(eq(adminUsersTable.role, "super_admin"))
-        .limit(1);
-
-      if (!sa || sa.status !== "active") return false;
-      return await bcrypt.compare(secret, sa.pinHash);
-    }
-
-    // Regular admin: 10-digit phone + 4-digit PIN
-    const cleanPhone = credential.replace(/\D/g, "");
-    if (cleanPhone.length !== 10) return false;
-    if (!/^\d{4}$/.test(secret)) return false;
-
-    // Same-person check by phone
-    if (cleanPhone === senderPhone.replace(/\D/g, "")) return false;
-
-    const [admin] = await db
-      .select()
-      .from(adminUsersTable)
-      .where(eq(adminUsersTable.phone, cleanPhone))
-      .limit(1);
-
-    if (!admin) return false;
-    if (admin.status !== "active") return false;
-    if (admin.role !== "admin" && admin.role !== "super_admin") return false;
-
-    // Same-person check by email (edge case: admin set email + phone)
-    if (admin.email && admin.email.toLowerCase() === senderEmail.toLowerCase()) return false;
-
-    return await bcrypt.compare(secret, admin.pinHash);
-  } catch {
-    return false;
-  }
+  const [approver] = await db.select().from(adminUsersTable)
+    .where(isSuper ? eq(adminUsersTable.role, "super_admin") : eq(adminUsersTable.phone, phone)).limit(1);
+  if (!approver || approver.status !== "active") return failed;
+  if (approver.role !== "admin" && approver.role !== "super_admin") return failed;
+  if (sender.kind === "admin" && sender.id === approver.id) return failed;
+  // The same person signed in with a teacher account is still the sender.
+  if (sender.phone && sender.phone === approver.phone?.replace(/\D/g, "")) return failed;
+  if (!await bcrypt.compare(secret, approver.pinHash)) return failed;
+  clearAttempts(key);
+  return null;
 }
 
 // ─── GET /api/admin/messaging/recipients ─────────────────────────────────────
-// Returns filtered parent list with email AND phone
+// Parents the signed-in person may write to, with email and phone
 
 router.get("/recipients", async (req, res) => {
   const { course, curricYear, employer } = req.query as Record<string, string | undefined>;
-
   try {
-    const rows = await db
-      .select({
-        studentCode:    studentsTable.studentCode,
-        studentName:    studentsTable.name,
-        curriculumYear: studentsTable.curriculumYear,
-        motherName:     studentsTable.motherName,
-        motherEmail:    studentsTable.motherEmail,
-        motherPhone:    studentsTable.motherPhone,
-        motherEmployer: studentsTable.motherEmployer,
-        fatherName:     studentsTable.fatherName,
-        fatherEmail:    studentsTable.fatherEmail,
-        fatherPhone:    studentsTable.fatherPhone,
-        fatherEmployer: studentsTable.fatherEmployer,
-        courseName:     coursesTable.name,
-      })
-      .from(studentsTable)
-      .leftJoin(enrollmentsTable, eq(enrollmentsTable.studentId, studentsTable.id))
-      .leftJoin(courseLevelsTable, eq(courseLevelsTable.id, enrollmentsTable.courseLevelId))
-      .leftJoin(coursesTable, eq(coursesTable.id, courseLevelsTable.courseId))
-      .orderBy(asc(studentsTable.studentCode));
-
-    const studentMap = new Map<string, {
-      studentCode: string; studentName: string;
-      curriculumYear: string | null;
-      motherName: string | null; motherEmail: string | null; motherPhone: string | null; motherEmployer: string | null;
-      fatherName: string | null; fatherEmail: string | null; fatherPhone: string | null; fatherEmployer: string | null;
-      courses: string[];
-    }>();
-
-    for (const r of rows) {
-      const key = r.studentCode ?? "";
-      if (!studentMap.has(key)) {
-        studentMap.set(key, {
-          studentCode: r.studentCode ?? "",
-          studentName: r.studentName ?? "",
-          curriculumYear: r.curriculumYear,
-          motherName: r.motherName, motherEmail: r.motherEmail, motherPhone: r.motherPhone, motherEmployer: r.motherEmployer,
-          fatherName: r.fatherName, fatherEmail: r.fatherEmail, fatherPhone: r.fatherPhone, fatherEmployer: r.fatherEmployer,
-          courses: [],
-        });
-      }
-      if (r.courseName) {
-        const entry = studentMap.get(key)!;
-        if (!entry.courses.includes(r.courseName)) entry.courses.push(r.courseName);
-      }
-    }
-
-    let entries = Array.from(studentMap.values());
-
-    if (course && course !== "All") {
-      entries = entries.filter(e => e.courses.includes(course));
-    }
-    if (curricYear && curricYear !== "All") {
-      entries = entries.filter(e => e.curriculumYear === curricYear);
-    }
-    if (employer && employer !== "All") {
-      entries = entries.filter(e =>
-        (e.motherEmployer ?? "").toLowerCase().includes(employer.toLowerCase()) ||
-        (e.fatherEmployer ?? "").toLowerCase().includes(employer.toLowerCase())
-      );
-    }
-
-    // Build recipient list — include parent even if no email (in-app messaging uses phone lookup too)
-    const recipientSet = new Map<string, {
-      name: string; email: string; phone: string; relation: string; studentName: string; studentCode: string;
-    }>();
-
-    for (const e of entries) {
-      const key = (e.motherEmail ?? e.motherPhone ?? "").toLowerCase();
-      if (key && (e.motherEmail?.trim() || e.motherPhone?.trim())) {
-        recipientSet.set(key, {
-          name: e.motherName ?? "Mother",
-          email: e.motherEmail?.trim() ?? "",
-          phone: e.motherPhone?.trim() ?? "",
-          relation: "Mother",
-          studentName: e.studentName,
-          studentCode: e.studentCode,
-        });
-      }
-      const key2 = (e.fatherEmail ?? e.fatherPhone ?? "").toLowerCase();
-      if (key2 && (e.fatherEmail?.trim() || e.fatherPhone?.trim())) {
-        recipientSet.set(key2, {
-          name: e.fatherName ?? "Father",
-          email: e.fatherEmail?.trim() ?? "",
-          phone: e.fatherPhone?.trim() ?? "",
-          relation: "Father",
-          studentName: e.studentName,
-          studentCode: e.studentCode,
-        });
-      }
-    }
-
-    return res.json(Array.from(recipientSet.values()));
+    const contacts = await parentContacts(staffOf(req)!, { course, curricYear, employer });
+    return res.json([...contacts.values()].map(({ studentIds: _ids, courses: _courses, ...contact }) => contact));
   } catch (err) {
     req.log.error({ err }, "Failed to fetch recipients");
     return res.status(500).json({ error: "Failed to fetch recipients" });
@@ -190,21 +62,11 @@ router.get("/recipients", async (req, res) => {
 
 // ─── GET /api/admin/messaging/employers ─────────────────────────────────────
 
-router.get("/employers", async (_req, res) => {
+router.get("/employers", async (req, res) => {
   try {
-    const rows = await db
-      .selectDistinct({ employer: studentsTable.motherEmployer })
-      .from(studentsTable)
-      .where(isNotNull(studentsTable.motherEmployer));
-    const rows2 = await db
-      .selectDistinct({ employer: studentsTable.fatherEmployer })
-      .from(studentsTable)
-      .where(isNotNull(studentsTable.fatherEmployer));
-
-    const set = new Set<string>();
-    [...rows, ...rows2].forEach(r => { if (r.employer?.trim()) set.add(r.employer.trim()); });
-    return res.json(Array.from(set).sort());
+    return res.json(await parentEmployers(staffOf(req)!));
   } catch (err) {
+    req.log.error({ err }, "Failed to fetch employers");
     return res.status(500).json({ error: "Failed to fetch employers" });
   }
 });
@@ -213,40 +75,59 @@ router.get("/employers", async (_req, res) => {
 // In-app messaging: stores message to DB (no SMTP). Visible in teacher portal
 // and parent portal once delivered.
 
+// The browser only says which parents and teachers were ticked. Who may be written to, how many
+// parents that is, and whether a second admin must approve are all worked out here.
+
 router.post("/send", async (req, res) => {
-  const senderRole = req.headers["x-user-role"] as string | undefined;
-  if (senderRole === "assistant") {
-    return res.status(403).json({ error: "Assistants do not have permission to send messages." });
-  }
-  const {
-    subject, body, recipients, teacherEmails, audienceType,
-    filterCourse, filterCurricYear, filterEmployer,
-    parentRecipientCount,
-    secondaryAdminCredential,
-    secondaryAdminSecret,
-  } = req.body as {
-    subject: string;
-    body: string;
-    recipients: { name: string; email: string; phone?: string; studentName: string }[];
-    teacherEmails?: string;          // comma-separated teacher emails when audience includes teachers
-    audienceType?: string;           // "parents" | "teachers" | "both"
-    filterCourse?: string;
-    filterCurricYear?: string;
-    filterEmployer?: string;
-    parentRecipientCount?: number;   // explicit parent-only count, computed on the frontend
-    secondaryAdminCredential?: string; // required when parentRecipientCount > 10
-    secondaryAdminSecret?: string;
-  };
+  const body = (req.body ?? {}) as Record<string, unknown>;
+  const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+  const subject = text(body.subject);
+  const message = text(body.body);
+  const audience = body.audienceType ?? "parents";
+  const sender = staffOf(req)!;
+  const sentBy = sender.email ?? sender.name;
 
-  const sentBy      = (req.headers["x-user-email"] as string | undefined) || "admin";
-  const senderPhone = (req.headers["x-user-phone"] as string | undefined) || "";
-
-  if (!subject?.trim() || !body?.trim()) {
+  if (!subject || !message) {
     return res.status(400).json({ error: "Subject and body are required." });
   }
-  if (!recipients?.length) {
-    return res.status(400).json({ error: "No recipients selected." });
+  if (audience !== "parents" && audience !== "teachers" && audience !== "both") {
+    return res.status(400).json({ error: "Choose parents, teachers or both." });
   }
+
+  const parents: ParentContact[] = [];
+  let teacherTotal = 0;
+  let teacherEmails: string | null = null;   // null = every teacher
+  try {
+    if (audience !== "teachers") {
+      const ticked = Array.isArray(body.recipients) ? body.recipients : [];
+      const allowed = await parentContacts(sender);
+      for (const key of new Set(ticked.map(entry => contactKey((entry ?? {}) as Record<string, unknown>)))) {
+        const contact = allowed.get(key);
+        if (!contact) {
+          return res.status(403).json({ error: "Some of the selected parents are not in your classes. Refresh the recipient list and try again." });
+        }
+        parents.push(contact);
+      }
+    }
+    if (audience !== "parents") {
+      const ticked = new Set(Array.isArray(body.teacherIds) ? body.teacherIds : []);
+      const reachable = (await db.select({ id: teachersTable.id, email: teachersTable.email }).from(teachersTable))
+        .filter(teacher => teacher.email?.trim());
+      const chosen = reachable.filter(teacher => ticked.has(teacher.id));
+      if (chosen.length !== ticked.size) {
+        return res.status(400).json({ error: "Some of the selected teachers cannot receive messages. Reload the page and try again." });
+      }
+      teacherTotal = chosen.length;
+      if (chosen.length < reachable.length) teacherEmails = chosen.map(teacher => teacher.email.trim()).join(",");
+    }
+  } catch (err) {
+    req.log.error({ err }, "Failed to resolve message recipients");
+    return res.status(500).json({ error: "Failed to send message." });
+  }
+  const total = parents.length + teacherTotal;
+  if (!total) return res.status(400).json({ error: "No recipients selected." });
+  // Without this, "both" with no teacher ticked would be stored as "every teacher".
+  const audienceType = !teacherTotal ? "parents" : !parents.length ? "teachers" : "both";
 
   const DAILY_LIMIT = 10;
   const TOTAL_CAP   = 100;
@@ -276,56 +157,60 @@ router.post("/send", async (req, res) => {
     // Non-fatal — proceed even if count check fails
   }
 
-  // ── Broadcast security check ─────────────────────────────────────────────────
-  // If the message targets more than 10 parents a second admin must co-sign.
-  const resolvedParentCount = typeof parentRecipientCount === "number"
-    ? parentRecipientCount
-    : (audienceType !== "teachers" ? recipients.length : 0);
-
-  if (resolvedParentCount > 10) {
-    if (!secondaryAdminCredential?.trim() || !secondaryAdminSecret?.trim()) {
+  // ── Broadcast security check: more than 10 parents needs a second admin's sign-in ──
+  if (parents.length > 10) {
+    const credential = text(body.secondaryAdminCredential);
+    const secret = text(body.secondaryAdminSecret);
+    if (!credential || !secret) {
       return res.status(403).json({
         error: "Additional admin verification required when sending to more than 10 parents.",
       });
     }
-    const verified = await validateSecondaryAdmin(
-      secondaryAdminCredential.trim(),
-      secondaryAdminSecret.trim(),
-      sentBy,
-      senderPhone,
-    );
-    if (!verified) {
-      return res.status(403).json({
-        error: "Additional admin verification failed. Please enter valid credentials for another active admin.",
-      });
-    }
+    const problem = await secondApprovalError(sender, credential, secret);
+    if (problem) return res.status(403).json({ error: problem });
   }
 
+  // Shown to parents as a label, so only a course the recipients really attend is kept.
+  const course = text(body.filterCourse);
+  const filterCourse = parents.some(parent => parent.courses.includes(course)) ? course : null;
+  const filterCurricYear = parents.length ? text(body.filterCurricYear) || null : null;
+
   try {
-    await db.insert(adminMessagesTable).values({
-      subject:          subject.trim(),
-      body:             body.trim(),
-      audienceType:     audienceType || "parents",
-      sentBy,
-      recipientCount:   recipients.length,
-      teacherEmails:    teacherEmails || null,
-      filterCourse:     filterCourse || null,
-      filterCurricYear: filterCurricYear || null,
-      filterEmployer:   filterEmployer || null,
+    await db.transaction(async tx => {
+      const [saved] = await tx.insert(adminMessagesTable).values({
+        subject,
+        body:           message,
+        audienceType,
+        sentBy,
+        recipientCount: total,
+        teacherEmails,
+        filterCourse,
+        filterCurricYear,
+        filterEmployer: parents.length ? text(body.filterEmployer) || null : null,
+      }).returning({ id: adminMessagesTable.id });
+      const rows = parents.flatMap(parent => parent.studentIds.map(studentId => ({
+        messageId: saved.id,
+        studentId,
+        email: parent.email.toLowerCase() || null,
+        phone: parent.phone.replace(/\D/g, "") || null,
+      })));
+      for (let i = 0; i < rows.length; i += 1000) {
+        await tx.insert(adminMessageRecipientsTable).values(rows.slice(i, i + 1000));
+      }
     });
 
     await writeAudit(req, {
       moduleName: "Communication Hub",
       actionType: "Add",
-      entityName: subject.trim(),
-      newValue:   { subject: subject.trim(), audienceType: audienceType || "parents", recipientCount: recipients.length, filterCourse, filterCurricYear },
+      entityName: subject,
+      newValue:   { subject, audienceType, recipientCount: total, filterCourse, filterCurricYear },
     });
     return res.json({
       success: true,
-      sent: recipients.length,
+      sent: total,
       failed: 0,
       smtpConfigured: false,
-      message: `Message delivered to ${recipients.length} recipient${recipients.length !== 1 ? "s" : ""} in-portal.`,
+      message: `Message delivered to ${total} recipient${total !== 1 ? "s" : ""} in-portal.`,
     });
   } catch (err) {
     req.log.error({ err }, "Failed to save in-app message");
@@ -380,11 +265,6 @@ router.delete("/messages/:id", async (req, res) => {
   const id = parseInt(req.params.id, 10);
   if (isNaN(id)) return res.status(400).json({ error: "Invalid id" });
 
-  const role = req.headers["x-user-role"] as string | undefined;
-  if (role !== "admin" && role !== "super_admin") {
-    return res.status(403).json({ error: "Only admins can delete sent messages." });
-  }
-
   try {
     const [deleted] = await db
       .delete(adminMessagesTable)
@@ -407,26 +287,12 @@ router.delete("/messages/:id", async (req, res) => {
 });
 
 // ─── GET /api/admin/messaging/teacher-inbox ──────────────────────────────────
-// Returns in-app messages for the authenticated teacher.
-// Teacher identified via X-User-Phone (digits-only) matched to their email via
-// the teachers table, OR directly by X-User-Email if admin is viewing.
+// Returns in-app messages for the signed-in teacher, matched by their email address.
 
 router.get("/teacher-inbox", async (req, res) => {
-  let userEmail = (req.headers["x-user-email"] as string | undefined)?.toLowerCase().trim();
-  const userPhone = (req.headers["x-user-phone"] as string | undefined)?.replace(/\D/g, "");
+  const userEmail = staffOf(req)?.email;
 
   try {
-    // If email is missing but phone is present, look up the teacher's email from the teachers table.
-    // This handles teachers who logged in before the email was included in the login response.
-    if (!userEmail && userPhone) {
-      const [row] = await db
-        .select({ email: teachersTable.email })
-        .from(teachersTable)
-        .where(eq(teachersTable.phone, userPhone))
-        .limit(1);
-      if (row?.email) userEmail = row.email.toLowerCase().trim();
-    }
-
     const all = await db
       .select()
       .from(adminMessagesTable)
@@ -439,7 +305,7 @@ router.get("/teacher-inbox", async (req, res) => {
       if (!m.teacherEmails) return true;   // broadcast to all teachers
       if (!userEmail)        return false;  // can't identify teacher
       const list = m.teacherEmails.split(",").map(e => e.trim().toLowerCase());
-      return list.includes(userEmail as string);
+      return list.includes(userEmail);
     });
 
     return res.json(filtered);

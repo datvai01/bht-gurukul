@@ -7,15 +7,18 @@ import {
   ChevronUp, ChevronDown, ChevronLeft, ChevronRight, Download,
   Phone, Mail, ExternalLink, ShieldAlert,
   AlertTriangle, RefreshCw, Building2, Filter,
-  ShieldCheck, Clock, DollarSign, Receipt,
+  ShieldCheck, Clock, DollarSign, Receipt, FileSpreadsheet, MapPin, Users,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
-import { formatUSPhone } from "@/lib/validators";
-import { membershipExpiryLabel, membershipStatus, templeYear } from "@/lib/membership";
+import { formatMemberPhone } from "@/lib/validators";
+import { membershipExpiryLabel, membershipStatus, PERMANENT_MEMBERSHIP_YEAR, templeYear } from "@/lib/membership";
 import { SelectionBar } from "../components/email/SelectionBar";
 import { SendEmailDialog } from "../components/email/SendEmailDialog";
+import { BulkUpdateDialog } from "../components/members/BulkUpdateDialog";
+import { DeleteRecordsDialog } from "../components/members/DeleteRecordsDialog";
+import { MemberFormModal, type EditableMember } from "../components/members/MemberFormModal";
 import { addAll, allSelected, hiddenCount, keepExisting, toggleId, togglePage } from "../components/email/selection";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -35,6 +38,9 @@ type Member = {
   expiringSoon: boolean;
   employer: string | null;
   address: string | null;
+  tierId: number | null;
+  tierName: string | null;
+  suggestedFee: number | null; // fee of the member's type, from Settings
   // validation fields
   validationStatus: string;
   validationDate: string | null;
@@ -59,34 +65,35 @@ type MemFeeForm = {
   receiptId: string;
   paymentDate: string;
   notes: string;
+  cashAmount: string;
+  checkAmount: string;
+  creditAmount: string;
 };
+
+const SPLIT_FIELDS = [["cashAmount", "Cash"], ["checkAmount", "Check"], ["creditAmount", "Credit"]] as const;
 
 const EMPTY_MEM_FEE: MemFeeForm = {
   membershipYear: String(new Date().getFullYear()),
-  amountDue: "150.00",
+  amountDue: "",
   amountPaid: "0.00",
   paymentStatus: "Pending",
   paymentMethod: "",
   receiptId: "",
   paymentDate: "",
   notes: "",
+  cashAmount: "",
+  checkAmount: "",
+  creditAmount: "",
 };
+
+const feeText = (fee: number | null) => fee === null ? "" : fee.toFixed(2);
 
 const PAYMENT_METHODS = ["Stripe", "Check", "Zelle", "Cash", "Other"];
 
-type MemberDetail = Member & {
+type MemberDetail = Member & EditableMember & {
   students: { id: number; studentCode: string; name: string; dob: string | null; grade: string | null; isActive: boolean }[];
 };
 
-
-type FormData = {
-  firstName: string;
-  lastName: string;
-  email: string;
-  phone: string;
-  membershipYear: string;
-  address: string;
-};
 
 type ValidateFormData = {
   idCardTypeSeen: string;
@@ -97,7 +104,6 @@ type ValidateFormData = {
 
 type SortKey = "id" | "name" | "email" | "createdAt" | "validation";
 
-const EMPTY_FORM: FormData = { firstName: "", lastName: "", email: "", phone: "", membershipYear: "", address: "" };
 const EMPTY_VALIDATE: ValidateFormData = {
   idCardTypeSeen: "",
   idCardNumberLast4: "",
@@ -105,7 +111,6 @@ const EMPTY_VALIDATE: ValidateFormData = {
   validationNotes: "",
 };
 const PAGE_SIZE    = 100;
-const CURRENT_YEAR = templeYear();
 
 const ID_CARD_TYPES = [
   "Driver's License",
@@ -135,6 +140,11 @@ function avatarColor(id: number) {
 
 function fmtDate(iso: string) {
   return new Date(iso).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
+}
+
+// A calendar date (YYYY-MM-DD) shown as is, without shifting time zones.
+function fmtDay(iso: string) {
+  return new Date(`${iso}T12:00:00`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" });
 }
 
 function daysSince(iso: string): number {
@@ -212,7 +222,7 @@ function MemFeePaymentModal({ member, onClose, onSaved }: {
   const [form, setForm] = useState<MemFeeForm>({
     ...EMPTY_MEM_FEE,
     membershipYear: String(curYear),
-    amountDue:      member.memFeeDue > 0 ? String(member.memFeeDue) : "150.00",
+    amountDue:      member.memFeeDue > 0 ? String(member.memFeeDue) : feeText(member.suggestedFee),
     amountPaid:     member.memFeePaid > 0 ? String(member.memFeePaid) : "0.00",
     paymentStatus:  (member.memFeeStatus as "Paid" | "Pending" | "Overdue" | null) ?? "Pending",
   });
@@ -232,6 +242,9 @@ function MemFeePaymentModal({ member, onClose, onSaved }: {
             receiptId:      rec.receiptId ?? "",
             paymentDate:    rec.paymentDate ?? "",
             notes:          rec.notes ?? "",
+            cashAmount:     rec.cashAmount ?? "",
+            checkAmount:    rec.checkAmount ?? "",
+            creditAmount:   rec.creditAmount ?? "",
           });
         }
       })
@@ -243,8 +256,23 @@ function MemFeePaymentModal({ member, onClose, onSaved }: {
     setForm((f) => ({ ...f, [key]: value }));
   }
 
+  // A payment can combine cash, check and credit, as on the membership form; the total follows.
+  function splitField(key: typeof SPLIT_FIELDS[number][0], value: string) {
+    setForm((f) => {
+      const next = { ...f, [key]: value };
+      const used = SPLIT_FIELDS.filter(([name]) => parseFloat(next[name]) > 0);
+      return {
+        ...next,
+        amountPaid: used.reduce((sum, [name]) => sum + parseFloat(next[name]), 0).toFixed(2),
+        paymentMethod: used.map(([, label]) => label).join(" + "),
+      };
+    });
+  }
+  const isSplit = SPLIT_FIELDS.some(([name]) => parseFloat(form[name]) > 0);
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
+    if (!form.amountDue.trim()) { toast.error("Enter the amount due."); return; }
     setSaving(true);
     try {
       await adminApi.members.upsertMembershipPayment(member.id, {
@@ -256,6 +284,9 @@ function MemFeePaymentModal({ member, onClose, onSaved }: {
         receiptId:      form.receiptId || null,
         paymentDate:    form.paymentDate || null,
         notes:          form.notes || null,
+        cashAmount:     parseFloat(form.cashAmount) || null,
+        checkAmount:    parseFloat(form.checkAmount) || null,
+        creditAmount:   parseFloat(form.creditAmount) || null,
       });
       toast.success("Membership payment saved");
       onSaved();
@@ -298,11 +329,22 @@ function MemFeePaymentModal({ member, onClose, onSaved }: {
               </div>
               <div>
                 <label className="block text-sm font-medium text-secondary mb-1">Amount Due ($)</label>
-                <Input type="number" step="0.01" value={form.amountDue} onChange={(e) => field("amountDue", e.target.value)} placeholder="150.00" />
+                <Input type="number" step="0.01" value={form.amountDue} onChange={(e) => field("amountDue", e.target.value)} />
               </div>
               <div>
                 <label className="block text-sm font-medium text-secondary mb-1">Amount Paid ($)</label>
-                <Input type="number" step="0.01" value={form.amountPaid} onChange={(e) => field("amountPaid", e.target.value)} placeholder="0.00" />
+                <Input type="number" step="0.01" value={form.amountPaid} readOnly={isSplit} onChange={(e) => field("amountPaid", e.target.value)} placeholder="0.00" className={isSplit ? "bg-gray-50" : ""} />
+              </div>
+            </div>
+            <div>
+              <p className="text-sm font-medium text-secondary mb-1">Received as <span className="font-normal text-muted-foreground">(optional; adds up to Amount Paid)</span></p>
+              <div className="grid grid-cols-3 gap-3">
+                {SPLIT_FIELDS.map(([key, label]) => (
+                  <label key={key} className="text-xs text-muted-foreground">
+                    {label} ($)
+                    <Input type="number" step="0.01" min={0} value={form[key]} onChange={(e) => splitField(key, e.target.value)} placeholder="0.00" className="mt-1" />
+                  </label>
+                ))}
               </div>
             </div>
             <div className="grid grid-cols-2 gap-4">
@@ -311,7 +353,7 @@ function MemFeePaymentModal({ member, onClose, onSaved }: {
                 <select value={form.paymentMethod} onChange={(e) => field("paymentMethod", e.target.value)}
                   className="w-full text-sm border border-border rounded-lg px-3 py-2 focus:outline-none focus:border-primary bg-white">
                   <option value="">— Select —</option>
-                  {PAYMENT_METHODS.map((m) => <option key={m} value={m}>{m}</option>)}
+                  {[...new Set([...PAYMENT_METHODS, form.paymentMethod].filter(Boolean))].map((m) => <option key={m} value={m}>{m}</option>)}
                 </select>
               </div>
               <div>
@@ -352,8 +394,8 @@ function QuickRenewModal({ member, onClose, onSaved }: {
   const [form, setForm] = useState<MemFeeForm>({
     ...EMPTY_MEM_FEE,
     membershipYear: String(curYear),
-    amountDue: "150.00",
-    amountPaid: "150.00",
+    amountDue: feeText(member.suggestedFee),
+    amountPaid: feeText(member.suggestedFee),
     paymentStatus: "Paid",
   });
   const [saving, setSaving] = useState(false);
@@ -364,10 +406,11 @@ function QuickRenewModal({ member, onClose, onSaved }: {
   }
 
   async function handleRenew() {
+    if (!skipPayment && !form.amountDue.trim()) { toast.error("Enter the amount due."); return; }
     setSaving(true);
     try {
       const paymentData = skipPayment ? undefined : {
-        amountDue:     parseFloat(form.amountDue) || 150,
+        amountDue:     parseFloat(form.amountDue) || 0,
         amountPaid:    parseFloat(form.amountPaid) || 0,
         paymentStatus: form.paymentStatus,
         paymentMethod: form.paymentMethod || undefined,
@@ -455,156 +498,6 @@ function QuickRenewModal({ member, onClose, onSaved }: {
             </Button>
           </div>
         </div>
-      </div>
-    </div>
-  );
-}
-
-// ─── Member Form Modal ────────────────────────────────────────────────────────
-
-function MemberModal({ editing, onClose, onSaved }: {
-  editing: Member | null; onClose: () => void; onSaved: () => void;
-}) {
-  const [form, setForm] = useState<FormData>(
-    editing
-      ? {
-          // Older records without split names fall back to splitting the full name at its first space.
-          firstName:      editing.firstName ?? (editing.name ?? "").trim().split(/\s+/)[0] ?? "",
-          lastName:       editing.lastName ?? (editing.name ?? "").trim().split(/\s+/).slice(1).join(" "),
-          email:          editing.email ?? "",
-          phone:          editing.phone ? formatUSPhone(editing.phone.replace(/\D/g, "")) : "",
-          membershipYear: editing.membershipYear?.toString() ?? "",
-          address:        editing.address ?? "",
-        }
-      : EMPTY_FORM
-  );
-  const [saving, setSaving] = useState(false);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-
-  function field(key: keyof FormData, value: string) {
-    setForm((f) => ({ ...f, [key]: value }));
-    setErrors((e) => { const n = { ...e }; delete n[key]; return n; });
-  }
-
-  function handlePhoneChange(raw: string) {
-    const digits = raw.replace(/\D/g, "").slice(0, 10);
-    field("phone", formatUSPhone(digits));
-  }
-
-  function validate(): boolean {
-    const e: Record<string, string> = {};
-    if (!form.firstName.trim()) e.firstName = "First name is required";
-    if (!form.lastName.trim()) e.lastName = "Last name is required";
-    if (!form.email.trim()) {
-      e.email = "Email is required";
-    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email)) {
-      e.email = "Invalid email address";
-    }
-    if (!form.phone.trim()) {
-      e.phone = "Phone is required";
-    } else {
-      const digits = form.phone.replace(/\D/g, "");
-      if (digits.length !== 10)      e.phone = "Phone must be 10 digits";
-      else if (/^[01]/.test(digits)) e.phone = "US area codes cannot start with 0 or 1";
-    }
-    if (form.membershipYear) {
-      const y = parseInt(form.membershipYear);
-      if (isNaN(y) || y < 2000 || y > CURRENT_YEAR + 1)
-        e.membershipYear = `Year must be 2000–${CURRENT_YEAR + 1}`;
-    }
-    setErrors(e);
-    return Object.keys(e).length === 0;
-  }
-
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    if (!validate()) return;
-    setSaving(true);
-    try {
-      const payload = {
-        firstName:        form.firstName.trim(),
-        lastName:         form.lastName.trim(),
-        email:            form.email.trim(),
-        phone:            form.phone.replace(/\D/g, ""),
-        isExistingMember: true,
-        policyAgreed:     true,
-        membershipYear:   form.membershipYear ? parseInt(form.membershipYear) : null,
-        address:          form.address.trim() || null,
-      };
-      if (editing) {
-        await adminApi.members.fullUpdate(editing.id, payload);
-        toast.success("Member updated");
-      } else {
-        await adminApi.members.create(payload);
-        toast.success("Member added");
-      }
-      onSaved();
-    } catch (err: unknown) {
-      toast.error((err as Error).message ?? "Failed to save member");
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm p-4">
-      <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between px-6 py-4 border-b border-border sticky top-0 bg-white z-10">
-          <h2 className="text-lg font-bold text-secondary">{editing ? "Edit Member" : "Add New Member"}</h2>
-          <button onClick={onClose} className="w-8 h-8 rounded-full hover:bg-gray-100 flex items-center justify-center">
-            <X className="w-4 h-4 text-muted-foreground" />
-          </button>
-        </div>
-        <form onSubmit={handleSubmit} className="p-6 space-y-5">
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block text-sm font-medium text-secondary mb-1">First Name <span className="text-red-500">*</span></label>
-              <Input value={form.firstName} onChange={(e) => field("firstName", e.target.value)} placeholder="e.g. Anita" />
-              {errors.firstName && <p className="text-xs text-red-500 mt-1">{errors.firstName}</p>}
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-secondary mb-1">Last Name <span className="text-red-500">*</span></label>
-              <Input value={form.lastName} onChange={(e) => field("lastName", e.target.value)} placeholder="e.g. Sharma" />
-              {errors.lastName && <p className="text-xs text-red-500 mt-1">{errors.lastName}</p>}
-            </div>
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-secondary mb-1">Email <span className="text-red-500">*</span></label>
-            <Input type="email" value={form.email} onChange={(e) => field("email", e.target.value)} placeholder="anita@example.com" />
-            {errors.email && <p className="text-xs text-red-500 mt-1">{errors.email}</p>}
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-secondary mb-1">Phone <span className="text-red-500">*</span></label>
-            <Input value={form.phone} onChange={(e) => handlePhoneChange(e.target.value)} placeholder="(555) 123-4567" maxLength={14} />
-            {errors.phone && <p className="text-xs text-red-500 mt-1">{errors.phone}</p>}
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-secondary mb-1">Membership Year</label>
-            <Input type="number" value={form.membershipYear} onChange={(e) => field("membershipYear", e.target.value)}
-              placeholder={String(CURRENT_YEAR)} min={2000} max={CURRENT_YEAR + 1} />
-            {errors.membershipYear && <p className="text-xs text-red-500 mt-1">{errors.membershipYear}</p>}
-          </div>
-          <div>
-            <label className="block text-sm font-medium text-secondary mb-1">Home Address</label>
-            <textarea
-              value={form.address}
-              onChange={(e) => field("address", e.target.value)}
-              placeholder="e.g. 123 Main St, Columbus, OH 43085"
-              rows={2}
-              className="w-full text-sm px-3 py-2 rounded-xl border border-input bg-background focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-0 resize-none"
-            />
-          </div>
-          <p className="text-xs text-muted-foreground bg-amber-50 border border-amber-100 rounded-lg px-3 py-2">
-            Membership is valid through <strong>December 31 of the registration or renewal year</strong>. Renew each calendar year to stay active and register students.
-          </p>
-          <div className="flex gap-3 pt-2">
-            <Button type="button" variant="outline" onClick={onClose} className="flex-1">Cancel</Button>
-            <Button type="submit" disabled={saving} className="flex-1">
-              {saving && <Loader2 className="w-4 h-4 animate-spin mr-2" />}
-              {editing ? "Save Changes" : "Add Member"}
-            </Button>
-          </div>
-        </form>
       </div>
     </div>
   );
@@ -746,13 +639,15 @@ function ValidateMemberModal({ member, onClose, onSaved }: {
 
 // ─── Detail Panel ─────────────────────────────────────────────────────────────
 
-function DetailPanel({ member, onClose, onEdit, onDelete, onRenew, onValidate, onFeeEdit, canEdit }: {
+function DetailPanel({ member, onClose, onEdit, onDelete, onRenew, onValidate, onFeeEdit, canEdit, canDelete }: {
   member: MemberDetail; onClose: () => void; onEdit: () => void;
-  onDelete: () => void; onRenew: () => void; onValidate: () => void; onFeeEdit: () => void; canEdit: boolean;
+  onDelete: () => void; onRenew: () => void; onValidate: () => void; onFeeEdit: () => void; canEdit: boolean; canDelete: boolean;
 }) {
   const [showRenewModal, setShowRenewModal] = useState(false);
   const exp          = membershipExpiryLabel(member.createdAt, member.membershipYear);
   const { isActive: active, expiringSoon } = membershipStatus(member.createdAt, undefined, member.membershipYear);
+  const permanent    = member.membershipYear === PERMANENT_MEMBERSHIP_YEAR;
+  const spouse       = [member.spouseFirstName, member.spouseLastName].filter(Boolean).join(" ");
   const validated    = member.validationStatus === "Validated";
   const days         = daysSince(member.createdAt);
   const overdue      = !validated && days > 90;
@@ -811,12 +706,24 @@ function DetailPanel({ member, onClose, onEdit, onDelete, onRenew, onValidate, o
               </div>
               <div className="flex items-center gap-2 text-sm text-secondary">
                 <Phone className="w-4 h-4 text-muted-foreground shrink-0" />
-                {member.phone ? formatUSPhone(member.phone.replace(/\D/g, "")) : <span className="text-muted-foreground italic">No phone</span>}
+                {member.phone ? formatMemberPhone(member.phone) : <span className="text-muted-foreground italic">No phone</span>}
               </div>
               {member.employer && (
                 <div className="flex items-center gap-2 text-sm text-secondary">
                   <Building2 className="w-4 h-4 text-muted-foreground shrink-0" />
                   {member.employer}
+                </div>
+              )}
+              {member.address && (
+                <div className="flex items-center gap-2 text-sm text-secondary">
+                  <MapPin className="w-4 h-4 text-muted-foreground shrink-0" />
+                  {member.address}
+                </div>
+              )}
+              {(spouse || member.spousePhone || member.spouseEmail) && (
+                <div className="flex items-start gap-2 text-sm text-secondary">
+                  <Users className="w-4 h-4 mt-0.5 text-muted-foreground shrink-0" />
+                  <span>Spouse: {[spouse, member.spousePhone && formatMemberPhone(member.spousePhone), member.spouseEmail].filter(Boolean).join(", ")}</span>
                 </div>
               )}
             </div>
@@ -829,17 +736,25 @@ function DetailPanel({ member, onClose, onEdit, onDelete, onRenew, onValidate, o
                 <p className="text-xs text-muted-foreground">Member Code</p>
                 <p className="text-sm font-semibold font-mono text-primary">{member.memberCode ?? `#${member.id}`}</p>
               </div>
-              <div className="bg-gray-50 rounded-xl p-3">
-                <p className="text-xs text-muted-foreground">Membership Year</p>
-                <p className="text-sm font-semibold text-secondary">{member.membershipYear ?? "Not recorded"}</p>
-              </div>
+              {([
+                ["Membership Type", member.tierName ?? "Not recorded"],
+                ["Membership Year", permanent ? "Permanent" : member.membershipYear ?? "Not recorded"],
+                ["Pledge", member.pledgeAmount && `$${Number(member.pledgeAmount).toLocaleString("en-US")}`],
+                ["Membership Start Date", member.membershipStartDate && fmtDay(member.membershipStartDate)],
+                ["Bylaws Affirmed", member.bylawsAffirmed && ([member.affirmationSignature, member.affirmationDate && fmtDay(member.affirmationDate)].filter(Boolean).join(", ") || "Yes")],
+              ] as const).map(([label, value]) => value && (
+                <div key={label} className="bg-gray-50 rounded-xl p-3">
+                  <p className="text-xs text-muted-foreground">{label}</p>
+                  <p className="text-sm font-semibold text-secondary">{value}</p>
+                </div>
+              ))}
               <div className="bg-gray-50 rounded-xl p-3">
                 <p className="text-xs text-muted-foreground">Registered</p>
                 <p className="text-sm font-semibold text-secondary">{fmtDate(member.createdAt)}</p>
               </div>
               <div className={`rounded-xl p-3 ${active ? "bg-emerald-50" : "bg-red-50"}`}>
                 <p className="text-xs text-muted-foreground">Expires</p>
-                <p className={`text-sm font-semibold ${active ? "text-emerald-700" : "text-red-700"}`}>{exp}</p>
+                <p className={`text-sm font-semibold ${active ? "text-emerald-700" : "text-red-700"}`}>{permanent ? "Never" : exp}</p>
               </div>
             </div>
           </section>
@@ -995,7 +910,7 @@ function DetailPanel({ member, onClose, onEdit, onDelete, onRenew, onValidate, o
                 Renew
               </Button>
             )}
-            {member.students.length === 0 && (
+            {canDelete && (
               <Button variant="outline" className="flex-1 text-red-600 border-red-200 hover:bg-red-50" onClick={onDelete}>
                 <Trash2 className="w-4 h-4 mr-2" /> Delete
               </Button>
@@ -1019,8 +934,8 @@ function DetailPanel({ member, onClose, onEdit, onDelete, onRenew, onValidate, o
 export default function Members() {
   const { user } = useAuth();
   const canEdit = canAccess(user?.role ?? "teacher", "members");
-  // Email goes out only with an admin or super admin session (checked again on the server).
-  const canEmail = user?.role === "admin";
+  // Email, delete and bulk update need an admin or super admin session (checked again on the server).
+  const isAdmin = user?.role === "admin";
 
   // ── selection (member ids; kept across pages, sorting and filter changes)
   const [selected, setSelected] = useState<Set<number>>(new Set());
@@ -1049,10 +964,11 @@ export default function Members() {
 
   // ── panels / dialogs
   const [modalOpen,      setModalOpen]      = useState(false);
-  const [editingMember,  setEditingMember]  = useState<Member | null>(null);
+  const [editingMember,  setEditingMember]  = useState<EditableMember | null>(null);
   const [detailMember,   setDetailMember]   = useState<MemberDetail | null>(null);
   const [detailLoading,  setDetailLoading]  = useState(false);
-  const [deleting,       setDeleting]       = useState<number | null>(null);
+  const [deleteIds,      setDeleteIds]      = useState<number[] | null>(null);
+  const [bulkOpen,       setBulkOpen]       = useState(false);
   const [validateModal,  setValidateModal]  = useState<Member | null>(null);
   const [feeModal,       setFeeModal]       = useState<Member | null>(null);
   const [renewModal,     setRenewModal]     = useState<Member | null>(null);
@@ -1177,22 +1093,7 @@ export default function Members() {
   }
 
   function openAdd()           { setEditingMember(null); setModalOpen(true); }
-  function openEdit(m: Member) { setDetailMember(null); setEditingMember(m); setModalOpen(true); }
-
-  async function handleDelete(member: Member) {
-    if (!confirm(`Delete member "${member.name}"? This cannot be undone.`)) return;
-    setDeleting(member.id);
-    try {
-      await adminApi.members.remove(member.id);
-      toast.success("Member deleted");
-      setDetailMember(null);
-      loadMembers();
-    } catch (err) {
-      toast.error((err as Error).message ?? "Failed to delete member");
-    } finally {
-      setDeleting(null);
-    }
-  }
+  function openEdit(m: EditableMember) { setDetailMember(null); setEditingMember(m); setModalOpen(true); }
 
   function handleSaved()   { setModalOpen(false); setEditingMember(null); loadMembers(); }
   function handleValidated() {
@@ -1202,11 +1103,12 @@ export default function Members() {
   }
 
   function exportCSV() {
-    const header = ["Member Code", "ID", "Name", "Email", "Phone", "Employer", "Membership Status", "Validation Status", "Mem. Fee Status", "Days Since Reg.", "Expires", "Students", "Registered"];
+    const header = ["Member Code", "ID", "Name", "Email", "Phone", "Employer", "Membership Type", "Membership Status", "Validation Status", "Mem. Fee Status", "Days Since Reg.", "Expires", "Students", "Registered"];
     const rows = filtered.map((m) => [
       m.memberCode ?? `#${m.id}`, m.id, m.name ?? "", m.email ?? "",
-      m.phone ? formatUSPhone(m.phone.replace(/\D/g, "")) : "",
+      m.phone ? formatMemberPhone(m.phone) : "",
       m.employer ?? "",
+      m.tierName ?? "",
       !m.isActive ? "Expired" : m.expiringSoon ? "Expiring Soon" : "Active",
       m.validationStatus === "Validated" ? "Verified" : isOverdue(m) ? `Not Verified (${daysSince(m.createdAt)}d overdue)` : `Not Verified (${daysSince(m.createdAt)}d)`,
       m.memFeeStatus ?? "—",
@@ -1243,7 +1145,7 @@ export default function Members() {
               <Plus className="w-3.5 h-3.5" /> Add Member
             </Button>
           )}
-          {canEmail && (
+          {isAdmin && (
             <Button
               variant="outline" size="sm"
               onClick={() => setEmailMemberIds([...selected])}
@@ -1253,6 +1155,11 @@ export default function Members() {
               data-testid="button-send-email"
             >
               <Mail className="w-3.5 h-3.5" /> Send Email{selected.size > 0 ? ` (${selected.size})` : ""}
+            </Button>
+          )}
+          {isAdmin && (
+            <Button variant="outline" size="sm" onClick={() => setBulkOpen(true)} className="gap-1.5 rounded-xl text-xs h-9" data-testid="button-bulk-update">
+              <FileSpreadsheet className="w-3.5 h-3.5" /> Bulk Update
             </Button>
           )}
           <Button variant="outline" size="sm" onClick={exportCSV} className="gap-1.5 rounded-xl text-xs h-9">
@@ -1391,7 +1298,14 @@ export default function Members() {
         allFilteredSelected={allFilteredSelected}
         onSelectAllFiltered={() => setSelected(prev => addAll(prev, filteredIdList))}
         onClear={() => setSelected(new Set())}
-      />
+      >
+        {isAdmin && (
+          <Button size="sm" variant="outline" onClick={() => setDeleteIds([...selected])} data-testid="button-delete-selected"
+            className="gap-1.5 h-8 text-xs rounded-lg text-red-600 border-red-300 hover:bg-red-50">
+            <Trash2 className="w-3.5 h-3.5" /> Delete Selected
+          </Button>
+        )}
+      </SelectionBar>
 
       {/* ── Table ── */}
       <div className="bg-white rounded-2xl border border-border overflow-hidden flex flex-col flex-1 min-h-0">
@@ -1484,7 +1398,7 @@ export default function Members() {
                         {m.phone && (
                           <div className="flex items-center gap-1.5 text-muted-foreground whitespace-nowrap">
                             <Phone className="w-3 h-3 text-muted-foreground/60 shrink-0" />
-                            {formatUSPhone(m.phone.replace(/\D/g, ""))}
+                            {formatMemberPhone(m.phone)}
                           </div>
                         )}
                         {!m.email && !m.phone && <span className="text-muted-foreground/40">—</span>}
@@ -1504,9 +1418,10 @@ export default function Members() {
                         <StatusBadge isActive={m.isActive} expiringSoon={m.expiringSoon} size="xs" />
                         {m.isActive && m.createdAt && (
                           <span className="text-[10px] text-muted-foreground leading-tight">
-                            until {membershipExpiryLabel(m.createdAt, m.membershipYear)}
+                            {m.membershipYear === PERMANENT_MEMBERSHIP_YEAR ? "never expires" : `until ${membershipExpiryLabel(m.createdAt, m.membershipYear)}`}
                           </span>
                         )}
+                        {m.tierName && <span className="text-[10px] text-muted-foreground leading-tight">{m.tierName}</span>}
                       </div>
                     </td>
                     <td className="px-3 py-2.5">
@@ -1565,10 +1480,10 @@ export default function Members() {
                           className="p-1 rounded hover:bg-gray-100 text-muted-foreground hover:text-blue-600 transition-colors">
                           <ExternalLink className="w-3.5 h-3.5" />
                         </button>
-                        {canEdit && m.studentCount === 0 && (
-                          <button onClick={() => handleDelete(m)} disabled={deleting === m.id} title="Delete member"
-                            className="p-1 rounded hover:bg-red-50 text-muted-foreground hover:text-red-600 transition-colors disabled:opacity-40">
-                            {deleting === m.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+                        {isAdmin && (
+                          <button onClick={() => setDeleteIds([m.id])} title="Delete member and their students"
+                            className="p-1 rounded hover:bg-red-50 text-muted-foreground hover:text-red-600 transition-colors">
+                            <Trash2 className="w-3.5 h-3.5" />
                           </button>
                         )}
                       </div>
@@ -1619,6 +1534,12 @@ export default function Members() {
       </div>
 
       {/* ── Panels & Dialogs ── */}
+      {deleteIds && (
+        <DeleteRecordsDialog memberIds={deleteIds} onClose={() => setDeleteIds(null)} onDeleted={() => { setDeleteIds(null); loadMembers(); }} />
+      )}
+      {bulkOpen && (
+        <BulkUpdateDialog selectedIds={[...selected]} onClose={() => setBulkOpen(false)} onApplied={() => { setBulkOpen(false); loadMembers(); }} />
+      )}
       {emailMemberIds && (
         <SendEmailDialog source="members" ids={emailMemberIds} onClose={() => setEmailMemberIds(null)} />
       )}
@@ -1636,16 +1557,17 @@ export default function Members() {
           member={detailMember}
           onClose={() => setDetailMember(null)}
           onEdit={() => openEdit(detailMember)}
-          onDelete={() => handleDelete(detailMember)}
+          onDelete={() => { setDeleteIds([detailMember.id]); setDetailMember(null); }}
           onRenew={() => { setDetailMember(null); loadMembers(); }}
           onValidate={() => { setValidateModal(detailMember); setDetailMember(null); }}
           onFeeEdit={() => { setFeeModal(detailMember); setDetailMember(null); }}
           canEdit={canEdit}
+          canDelete={isAdmin}
         />
       )}
 
       {modalOpen && (
-        <MemberModal
+        <MemberFormModal
           editing={editingMember}
           onClose={() => { setModalOpen(false); setEditingMember(null); }}
           onSaved={handleSaved}

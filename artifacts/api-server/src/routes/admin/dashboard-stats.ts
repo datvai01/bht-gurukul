@@ -8,7 +8,6 @@ import {
   portalSettingsTable,
 } from "@workspace/db/schema";
 import { and, eq, gte, inArray, sql } from "drizzle-orm";
-import { getVerifiedAdmin } from "../../lib/admin-session";
 
 const router = Router();
 
@@ -28,9 +27,6 @@ function toLongYear(value: string): string {
 // GET /api/admin/dashboard/summary?year=2027-2028 — dashboard cards for one curriculum year
 router.get("/summary", async (req, res) => {
   try {
-    if (!await getVerifiedAdmin(req)) {
-      return res.status(401).json({ error: "An active admin session is required." });
-    }
     const settingRows = await db.select({ key: portalSettingsTable.key, value: portalSettingsTable.value })
       .from(portalSettingsTable)
       .where(inArray(portalSettingsTable.key, ["registration_curriculum_year", "registration_curriculum_years_list", "active_curriculum_years_list"]));

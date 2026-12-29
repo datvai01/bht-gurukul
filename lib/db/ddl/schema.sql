@@ -12,6 +12,14 @@ CREATE TYPE "public"."portal_user_role" AS ENUM('teacher', 'assistant');
 CREATE TYPE "public"."portal_user_status" AS ENUM('active', 'inactive');
 CREATE TYPE "public"."teacher_status" AS ENUM('Active', 'Inactive');
 CREATE TYPE "public"."weekly_update_status" AS ENUM('Draft', 'Published');
+CREATE TABLE "admin_message_recipients" (
+	"id" serial PRIMARY KEY NOT NULL,
+	"message_id" integer NOT NULL,
+	"student_id" integer NOT NULL,
+	"email" text,
+	"phone" text
+);
+
 CREATE TABLE "admin_messages" (
 	"id" serial PRIMARY KEY NOT NULL,
 	"subject" text NOT NULL,
@@ -249,6 +257,10 @@ CREATE TABLE "members" (
 	"spouse_last_name" text,
 	"spouse_email" text,
 	"spouse_phone" text,
+	"pledge_amount" numeric(10, 2),
+	"bylaws_affirmed" boolean,
+	"affirmation_signature" text,
+	"affirmation_date" date,
 	CONSTRAINT "members_member_code_unique" UNIQUE("member_code"),
 	CONSTRAINT "members_phone_uniq" UNIQUE("phone")
 );
@@ -262,6 +274,9 @@ CREATE TABLE "membership_payments" (
 	"discount_amount" numeric(10, 2) DEFAULT '0.00' NOT NULL,
 	"payment_status" "payment_status" DEFAULT 'Pending' NOT NULL,
 	"payment_method" text,
+	"cash_amount" numeric(10, 2),
+	"check_amount" numeric(10, 2),
+	"credit_amount" numeric(10, 2),
 	"receipt_id" text,
 	"payment_date" text,
 	"notes" text,
@@ -277,6 +292,7 @@ CREATE TABLE "membership_tiers" (
 	"name" text NOT NULL,
 	"category" text NOT NULL,
 	"fee" numeric(10, 2),
+	"payable_within_years" integer,
 	"sort_order" integer DEFAULT 0 NOT NULL,
 	"is_active" boolean DEFAULT true NOT NULL,
 	"created_at" timestamp DEFAULT now(),
@@ -531,6 +547,8 @@ CREATE TABLE "email_settings" (
 	"updated_at" timestamp DEFAULT now() NOT NULL
 );
 
+ALTER TABLE "admin_message_recipients" ADD CONSTRAINT "admin_message_recipients_message_id_admin_messages_id_fk" FOREIGN KEY ("message_id") REFERENCES "public"."admin_messages"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "admin_message_recipients" ADD CONSTRAINT "admin_message_recipients_student_id_students_id_fk" FOREIGN KEY ("student_id") REFERENCES "public"."students"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "admin_tasks" ADD CONSTRAINT "admin_tasks_assigned_to_id_admin_users_id_fk" FOREIGN KEY ("assigned_to_id") REFERENCES "public"."admin_users"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "admin_tasks" ADD CONSTRAINT "admin_tasks_created_by_id_admin_users_id_fk" FOREIGN KEY ("created_by_id") REFERENCES "public"."admin_users"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "attendance_records" ADD CONSTRAINT "attendance_records_course_level_id_course_levels_id_fk" FOREIGN KEY ("course_level_id") REFERENCES "public"."course_levels"("id") ON DELETE cascade ON UPDATE no action;
@@ -565,6 +583,8 @@ ALTER TABLE "weekly_updates" ADD CONSTRAINT "weekly_updates_section_id_course_se
 ALTER TABLE "bulk_email_recipients" ADD CONSTRAINT "bulk_email_recipients_bulk_email_id_bulk_emails_id_fk" FOREIGN KEY ("bulk_email_id") REFERENCES "public"."bulk_emails"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "bulk_emails" ADD CONSTRAINT "bulk_emails_sent_by_admin_id_admin_users_id_fk" FOREIGN KEY ("sent_by_admin_id") REFERENCES "public"."admin_users"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "email_settings" ADD CONSTRAINT "email_settings_updated_by_admin_id_admin_users_id_fk" FOREIGN KEY ("updated_by_admin_id") REFERENCES "public"."admin_users"("id") ON DELETE set null ON UPDATE no action;
+CREATE INDEX "admin_message_recipients_message_idx" ON "admin_message_recipients" USING btree ("message_id");
+CREATE INDEX "admin_message_recipients_student_idx" ON "admin_message_recipients" USING btree ("student_id");
 CREATE UNIQUE INDEX "members_phone_normalized_uniq" ON "members" USING btree (regexp_replace(phone, '[^0-9]', '', 'g')) WHERE phone IS NOT NULL AND regexp_replace(phone, '[^0-9]', '', 'g') <> '';
 CREATE UNIQUE INDEX "bulk_email_recipients_email_key" ON "bulk_email_recipients" USING btree ("bulk_email_id","email");
 CREATE INDEX "bulk_email_recipients_status_idx" ON "bulk_email_recipients" USING btree ("bulk_email_id","status");

@@ -10,6 +10,7 @@ import {
   Calendar, ChevronUp, User, FileText, Loader2, MessageSquare, Eye, X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { adminApi } from "@/lib/adminApi";
 
 const REGISTER_HREF = "/register";
 
@@ -145,14 +146,15 @@ function getCourseGrad(name: string) {
 
 // ─── Gated Weekly Updates section ────────────────────────────────────────────
 
-type GatePhase = "locked" | "captcha" | "phone" | "unlocked";
+type GatePhase = "locked" | "captcha" | "phone" | "code" | "unlocked";
 
 function WeeklyUpdatesSection() {
   const [phase, setPhase]         = useState<GatePhase>("locked");
   const [phone, setPhone]         = useState("");
   const [phoneErr, setPhoneErr]   = useState("");
   const [verifying, setVerifying] = useState(false);
-  const [memberName, setMemberName] = useState("");
+  const [code, setCode]           = useState("");
+  const [sentTo, setSentTo]       = useState("");
   const [updates, setUpdates]     = useState<WeeklyUpdate[]>([]);
   const [loadingUpdates, setLoadingUpdates] = useState(false);
   const [expandedId, setExpandedId] = useState<number | null>(null);
@@ -162,56 +164,59 @@ function WeeklyUpdatesSection() {
   const [adminMsgs, setAdminMsgs] = useState<AdminMsg[]>([]);
   const [expandedMsgId, setExpandedMsgId] = useState<number | null>(null);
 
-  async function verifyPhone() {
-    const digits = phone.replace(/\D/g, "");
-    if (digits.length < 10) {
+  // The parent proves they own the membership with a code emailed to the address on file.
+  async function sendCode() {
+    if (phone.replace(/\D/g, "").length < 10) {
       setPhoneErr("Please enter a valid 10-digit phone number.");
       return;
     }
     setVerifying(true);
     setPhoneErr("");
     try {
-      const res  = await fetch("/api/admin/members/lookup", {
-        method:  "POST",
-        headers: { "Content-Type": "application/json" },
-        body:    JSON.stringify({ emailOrPhone: phone.trim() }),
-      });
-      if (!res.ok) throw new Error("not found");
-      const data = await res.json();
-      setMemberName(data.name ?? "");
-      await Promise.all([fetchUpdates(phone.trim()), fetchAdminMessages()]);
-      setPhase("unlocked");
-    } catch {
-      setPhoneErr("We couldn't find a member with that phone number. Please check and try again.");
+      const { maskedEmail } = await adminApi.members.requestEmailVerification({ phone: phone.trim(), memberType: "existing" });
+      setSentTo(maskedEmail);
+      setCode("");
+      setPhase("code");
+    } catch (err) {
+      setPhoneErr(err instanceof Error ? err.message : "We couldn't send a code. Please try again.");
     } finally {
       setVerifying(false);
     }
   }
 
-  async function fetchUpdates(verifiedPhone?: string) {
-    setLoadingUpdates(true);
+  async function verifyCode() {
+    setVerifying(true);
+    setPhoneErr("");
     try {
-      const url = verifiedPhone
-        ? `/api/weekly-updates?phone=${encodeURIComponent(verifiedPhone)}`
-        : "/api/weekly-updates";
-      const res  = await fetch(url);
-      const data = await res.json();
-      setUpdates(Array.isArray(data) ? data : []);
-    } catch {
-      setUpdates([]);
+      await adminApi.members.verifyEmailCode({ phone: phone.trim(), code: code.trim(), memberType: "existing" });
+      setPhase("unlocked");
+      void loadFamilyUpdates();
+    } catch (err) {
+      setPhoneErr(err instanceof Error ? err.message : "That code did not work. Please try again.");
     } finally {
-      setLoadingUpdates(false);
+      setVerifying(false);
     }
   }
 
-  async function fetchAdminMessages() {
-    try {
-      const res  = await fetch("/api/admin-messages");
-      const data = await res.json();
-      setAdminMsgs(Array.isArray(data) ? data : []);
-    } catch {
-      setAdminMsgs([]);
-    }
+  async function loadFamilyUpdates() {
+    setLoadingUpdates(true);
+    const load = async (url: string) => {
+      try {
+        const data = await (await fetch(url, { credentials: "same-origin" })).json();
+        return Array.isArray(data) ? data : [];
+      } catch {
+        return [];
+      }
+    };
+    const [classUpdates, messages] = await Promise.all([load("/api/weekly-updates"), load("/api/admin-messages")]);
+    setUpdates(classUpdates);
+    setAdminMsgs(messages);
+    setLoadingUpdates(false);
+  }
+
+  function signOut() {
+    void fetch("/api/auth/parent-logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+    setPhase("locked"); setPhone(""); setPhoneErr(""); setCode(""); setUpdates([]); setAdminMsgs([]);
   }
 
   const uniqueCourses = Array.from(new Set(updates.map((u) => u.courseName))).filter(Boolean);
@@ -278,7 +283,7 @@ function WeeklyUpdatesSection() {
                     <Phone className="w-7 h-7 text-primary" />
                   </div>
                   <h3 className="text-xl font-display font-bold text-white">Verify Membership</h3>
-                  <p className="text-white/60 text-sm mt-1">Enter the phone number registered with your temple membership.</p>
+                  <p className="text-white/60 text-sm mt-1">Enter the phone number registered with your temple membership. We will email a code to the address on file.</p>
                 </div>
                 <div className="px-8 py-7 space-y-5">
                   <div>
@@ -289,18 +294,53 @@ function WeeklyUpdatesSection() {
                       placeholder="(614) 555-0100"
                       value={phone}
                       onChange={(e) => { setPhone(e.target.value); setPhoneErr(""); }}
-                      onKeyDown={(e) => e.key === "Enter" && verifyPhone()}
+                      onKeyDown={(e) => e.key === "Enter" && sendCode()}
                       autoFocus
                     />
                     {phoneErr && <p className="text-sm text-red-500 text-center mt-2 font-medium">{phoneErr}</p>}
                   </div>
-                  <Button className="w-full" onClick={verifyPhone} disabled={verifying || !phone.trim()}>
-                    {verifying ? <><Loader2 className="w-4 h-4 animate-spin mr-2" />Verifying…</> : <>Verify &amp; View Updates <ArrowRight className="ml-2 w-4 h-4" /></>}
+                  <Button className="w-full" onClick={sendCode} disabled={verifying || !phone.trim()}>
+                    {verifying ? <><Loader2 className="w-4 h-4 animate-spin mr-2" />Sending…</> : <>Email Me a Code <ArrowRight className="ml-2 w-4 h-4" /></>}
                   </Button>
                   <p className="text-xs text-center text-muted-foreground">Not a member yet?{" "}
                     <Link href="/register" className="text-primary underline underline-offset-2">Register your child</Link> to become one.
                   </p>
                 </div>
+              </div>
+            </motion.div>
+          )}
+
+          {/* ── EMAILED CODE ── */}
+          {phase === "code" && (
+            <motion.div key="code" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0 }}
+              className="max-w-sm mx-auto">
+              <div className="bg-white rounded-3xl border border-border shadow-md px-8 py-7 space-y-5">
+                <div className="text-center">
+                  <h3 className="text-xl font-display font-bold text-secondary">Enter Your Code</h3>
+                  <p className="text-muted-foreground text-sm mt-1">We emailed a 6-digit code to {sentTo}.</p>
+                </div>
+                <div>
+                  <label htmlFor="updates-code" className="text-sm font-semibold text-secondary block mb-2">Verification Code</label>
+                  <input
+                    id="updates-code"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={6}
+                    className="w-full border border-border rounded-xl px-4 py-3 text-center text-lg font-semibold tracking-widest focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary"
+                    value={code}
+                    onChange={(e) => { setCode(e.target.value.replace(/\D/g, "")); setPhoneErr(""); }}
+                    onKeyDown={(e) => e.key === "Enter" && code.length === 6 && verifyCode()}
+                    autoFocus
+                  />
+                  {phoneErr && <p className="text-sm text-red-500 text-center mt-2 font-medium">{phoneErr}</p>}
+                </div>
+                <Button className="w-full" onClick={verifyCode} disabled={verifying || code.length !== 6}>
+                  {verifying ? <><Loader2 className="w-4 h-4 animate-spin mr-2" />Verifying…</> : <>View Updates <ArrowRight className="ml-2 w-4 h-4" /></>}
+                </Button>
+                <button type="button" className="w-full text-xs text-muted-foreground underline underline-offset-2"
+                  onClick={() => { setPhase("phone"); setPhoneErr(""); }}>
+                  Use a different number or send a new code
+                </button>
               </div>
             </motion.div>
           )}
@@ -312,10 +352,10 @@ function WeeklyUpdatesSection() {
               <div className="flex items-center justify-between flex-wrap gap-3 mb-6 bg-green-50 border border-green-200 rounded-2xl px-5 py-3">
                 <div className="flex items-center gap-2 text-green-700 text-sm font-semibold">
                   <ShieldCheck className="w-4 h-4 shrink-0" />
-                  {memberName ? `Welcome, ${memberName}!` : "Membership verified"} — showing class updates for your family.
+                  Membership verified — showing class updates for your family.
                 </div>
                 <button className="text-xs text-muted-foreground underline underline-offset-2 hover:text-secondary transition-colors"
-                  onClick={() => { setPhase("locked"); setPhone(""); setPhoneErr(""); setMemberName(""); }}>
+                  onClick={signOut}>
                   Sign out
                 </button>
               </div>

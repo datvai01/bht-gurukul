@@ -62,7 +62,8 @@ export function isSameOriginRequest(req: Request): boolean {
   }
 }
 
-export async function getVerifiedAdmin(req: Request): Promise<VerifiedAdmin | null> {
+/** The admin_users id in a valid, unexpired session cookie. The account itself is not checked. */
+export function readAdminSession(req: Request): number | null {
   const secret = sessionSecret();
   const token = cookieValue(req);
   if (!secret || !token) return null;
@@ -88,6 +89,12 @@ export async function getVerifiedAdmin(req: Request): Promise<VerifiedAdmin | nu
     typeof claims.expiresAt !== "number" ||
     claims.expiresAt <= Math.floor(Date.now() / 1000)
   ) return null;
+  return claims.adminId as number;
+}
+
+export async function getVerifiedAdmin(req: Request): Promise<VerifiedAdmin | null> {
+  const adminId = readAdminSession(req);
+  if (adminId === null) return null;
 
   const [admin] = await db
     .select({
@@ -97,7 +104,7 @@ export async function getVerifiedAdmin(req: Request): Promise<VerifiedAdmin | nu
       status: adminUsersTable.status,
     })
     .from(adminUsersTable)
-    .where(eq(adminUsersTable.id, claims.adminId as number))
+    .where(eq(adminUsersTable.id, adminId))
     .limit(1);
 
   if (!admin || admin.status !== "active" || (admin.role !== "admin" && admin.role !== "super_admin")) {

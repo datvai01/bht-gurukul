@@ -1,15 +1,16 @@
 /**
- * Sends a one-time verification code by email (member registration and admin sign-in), through
+ * Sends a one-time verification code by email (member registration and staff sign-in), through
  * the shared sender in ./email.
  */
 import { logger } from "./logger";
 import { sendEmail, usesConsoleEmail } from "./email";
 
-export type VerificationPurpose = "member" | "admin login";
+export type VerificationPurpose = "member" | "admin login" | "staff login";
 
 const PURPOSES: Record<VerificationPurpose, { subject: string; lead: string }> = {
   "member":      { subject: "Your Gurukul verification code", lead: "Your verification code is" },
   "admin login": { subject: "Your Gurukul admin sign-in code", lead: "Your Gurukul admin sign-in code is" },
+  "staff login": { subject: "Your Gurukul staff sign-in code", lead: "Your Gurukul staff sign-in code is" },
 };
 
 export type EmailSendResult = { ok: true } | { ok: false };

@@ -11,43 +11,47 @@ import {
   enrollmentsTable,
   studentsTable,
   paymentsTable,
-  adminUsersTable,
 } from "@workspace/db/schema";
 import { eq, sql, isNull, and } from "drizzle-orm";
+import { levelScope, staffOf } from "../../lib/staff-session";
 
 const router: IRouter = Router();
 
 // ─── Scoping helpers ──────────────────────────────────────────────────────────
 
-/**
- * Returns the single course ID assigned to the course_coordinator with the
- * given phone number, or null if not found / not assigned.
- */
-async function getCoordinatorCourseId(phone: string): Promise<number | null> {
-  const [admin] = await db
-    .select({ assignedCourseId: adminUsersTable.assignedCourseId })
-    .from(adminUsersTable)
-    .where(eq(adminUsersTable.phone, phone))
-    .limit(1);
-  return admin?.assignedCourseId ?? null;
+/** Course a /courses/... path refers to, or null when there is none. */
+async function courseIdForPath(path: string): Promise<number | null> {
+  const [, kind, id] = path.match(/^\/(?:(levels|sections)\/)?(\d+)(?:\/|$)/) ?? [];
+  if (!id) return null;
+  if (!kind) return Number(id);
+  const [row] = kind === "levels"
+    ? await db.select({ courseId: courseLevelsTable.courseId }).from(courseLevelsTable).where(eq(courseLevelsTable.id, Number(id)))
+    : await db.select({ courseId: courseLevelsTable.courseId }).from(courseSectionsTable)
+      .innerJoin(courseLevelsTable, eq(courseLevelsTable.id, courseSectionsTable.courseLevelId))
+      .where(eq(courseSectionsTable.id, Number(id)));
+  return row?.courseId ?? null;
 }
 
-/**
- * Returns the course IDs assigned to the teacher with the given email,
- * or null if the email doesn't match any teacher in the DB (fallback: show all).
- */
-async function getTeacherCourseIds(email: string): Promise<number[] | null> {
-  const [teacher] = await db
-    .select({ id: teachersTable.id })
-    .from(teachersTable)
-    .where(eq(teachersTable.email, email));
-  if (!teacher) return null;
-  const rows = await db
-    .select({ courseId: teacherAssignmentsTable.courseId })
-    .from(teacherAssignmentsTable)
-    .where(eq(teacherAssignmentsTable.teacherId, teacher.id));
-  return rows.map((r) => r.courseId);
-}
+// Staff other than admins read only the classes they teach, and coordinators change only the
+// course assigned to them. The course list itself is filtered in its own handler.
+router.use(async (req, res, next) => {
+  try {
+    const staff = staffOf(req)!;
+    if (staff.isAdmin || req.path === "/") return next();
+    let allowed: boolean;
+    if (req.method === "GET" || req.method === "HEAD") {
+      const levelId = Number(req.path.match(/^\/levels\/(\d+)\//)?.[1]);
+      allowed = (await levelScope(staff))?.has(levelId) ?? true;
+    } else {
+      allowed = staff.assignedCourseId !== null && await courseIdForPath(req.path) === staff.assignedCourseId;
+    }
+    if (allowed) return next();
+    res.status(403).json({ error: "This course is not assigned to you." });
+  } catch (err) {
+    req.log.error({ err }, "Failed to check course access");
+    res.status(500).json({ error: "Could not check course access." });
+  }
+});
 
 // ─── Build helpers ────────────────────────────────────────────────────────────
 
@@ -161,31 +165,16 @@ async function buildAdminCourses(includeArchived = false, teacherCourseIds?: num
 router.get("/", async (req, res) => {
   try {
     const includeArchived = req.query.includeArchived === "true";
-    const role  = req.headers["x-user-role"]  as string | undefined;
-    const email = req.headers["x-user-email"] as string | undefined;
-    const phone = req.headers["x-user-phone"] as string | undefined;
+    const staff = staffOf(req)!;
 
-    // Course coordinator — always scoped (never falls through to unscoped admin view)
-    // Uses email→teacher lookup when available, plus phone→assignedCourse fallback.
-    // If neither header is present, returns an empty list rather than all courses.
-    if (role === "course_coordinator") {
-      const ids: number[] = [];
-      if (email) {
-        const teacherIds = await getTeacherCourseIds(email);
-        if (teacherIds !== null) ids.push(...teacherIds);
-      }
-      if (phone) {
-        const assignedId = await getCoordinatorCourseId(phone);
-        if (assignedId != null && !ids.includes(assignedId)) ids.push(assignedId);
-      }
-      return res.json(await buildAdminCourses(includeArchived, ids));
-    }
-
-    // Teacher / assistant — scoped to their teacher-assigned courses
-    if ((role === "teacher" || role === "assistant") && email) {
-      const teacherIds = await getTeacherCourseIds(email);
-      const ids: number[] = teacherIds !== null ? [...teacherIds] : [];
-      return res.json(await buildAdminCourses(includeArchived, ids));
+    // Admins, and the operations manager's dashboard, see every course. Everyone else sees the
+    // courses they teach or coordinate, which may be none.
+    const scope = staff.role === "operations_manager" ? null : await levelScope(staff);
+    if (scope !== null) {
+      const levels = await db.select({ id: courseLevelsTable.id, courseId: courseLevelsTable.courseId }).from(courseLevelsTable);
+      const ids = new Set(levels.filter(level => scope.has(level.id)).map(level => level.courseId));
+      if (staff.assignedCourseId !== null) ids.add(staff.assignedCourseId);
+      return res.json(await buildAdminCourses(includeArchived, [...ids]));
     }
 
     res.json(await buildAdminCourses(includeArchived, undefined));
@@ -716,7 +705,10 @@ router.get("/levels/:id/students", async (req, res) => {
       .where(whereClause)
       .orderBy(courseSectionsTable.sectionName, studentsTable.name);
 
-    res.json(rows);
+    // Teachers and assistants need the class list, not what each family has paid.
+    const showPayments = staffOf(req)!.kind !== "portal";
+    res.json(showPayments ? rows
+      : rows.map(({ paymentStatus: _s, amountDue: _d, amountPaid: _p, paymentDate: _t, ...student }) => student));
   } catch (err) {
     req.log.error({ err }, "Failed to fetch level students");
     res.status(500).json({ error: "Failed to fetch level students" });

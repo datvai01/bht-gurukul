@@ -26,7 +26,7 @@ import {
   markTempleDeskPending,
   registrationBalance,
 } from "../../lib/registration-balance";
-import { allocateStudentCode, formatStudentCode } from "../../lib/student-code";
+import { allocateStudentCode } from "../../lib/student-code";
 import { pgErrorInfo } from "../../lib/pg-error";
 import {
   resolvePrimaryParentContacts,
@@ -48,6 +48,7 @@ import {
   type NewMemberValues,
 } from "../../lib/member-identity";
 import { isValidMemberNamePart } from "../../lib/member-name";
+import { annualFeeForMember, LIFETIME_YEAR, loadFeeContext } from "../../lib/membership-fees";
 import { isValidMemberEmail, normalizeMemberPhone } from "../../lib/member-phone";
 
 const router: IRouter = Router();
@@ -288,9 +289,6 @@ async function buildStudentList() {
 // GET /api/admin/students/meta
 router.get("/meta", async (req, res) => {
   try {
-    const [last] = await db.select({ number: highestStudentNumber }).from(studentsTable);
-    const nextCode = formatStudentCode(last.number + 1);
-
     const rows = await db
       .select({
         courseId:    coursesTable.id,
@@ -336,7 +334,7 @@ router.get("/meta", async (req, res) => {
       levels: Array.from(c.levels.values()),
     }));
 
-    res.json({ nextCode, courses });
+    res.json({ courses });
   } catch (err) {
     req.log.error({ err }, "Failed to fetch student meta");
     res.status(500).json({ error: "Failed to fetch student meta" });
@@ -403,14 +401,15 @@ router.post("/", async (req, res) => {
 
     const settingRows = await db.select({ key: portalSettingsTable.key, value: portalSettingsTable.value })
       .from(portalSettingsTable)
-      .where(inArray(portalSettingsTable.key, ["session_start_date", "stripe_course_fee", "stripe_membership_fee", "bag_supplies_fee"]));
+      .where(inArray(portalSettingsTable.key, ["session_start_date", "stripe_course_fee", "bag_supplies_fee"]));
     const setting = (key: string) => settingRows.find(row => row.key === key)?.value?.trim() || "";
     const sessionStartDate = setting("session_start_date");
     if (!verifiedAdmin && !isIsoCalendarDate(sessionStartDate)) {
       return res.status(503).json({ error: "The session start date is not configured. Please contact the administration for assistance." });
     }
     // Fees come only from administrator configuration; nothing is assumed.
-    const membershipFee = configuredFee(setting("stripe_membership_fee"));
+    const fees = await loadFeeContext();
+    let membershipFee = fees.defaultFee; // an existing member's own type replaces this below
     // Bag & Supplies fee for new students: $11.00 until the administrator sets it.
     const bagSuppliesRow = settingRows.find(row => row.key === "bag_supplies_fee");
     const bagSuppliesFee = bagSuppliesRow ? configuredFee(bagSuppliesRow.value) : 11;
@@ -544,9 +543,6 @@ router.post("/", async (req, res) => {
     if (advanceMembershipRenewal && isNewMember) {
       return res.status(400).json({ error: "Advance membership renewal is available to existing members only." });
     }
-    if ((isNewMember || advanceMembershipRenewal) && membershipFee === null) {
-      return res.status(503).json({ error: "The annual membership fee is not configured. Please contact the administration." });
-    }
 
     // The member the student is linked to: an existing record, or the one created below.
     let memberId = 0;
@@ -587,6 +583,8 @@ router.post("/", async (req, res) => {
         isExistingMember: false,
         policyAgreed: true,
         membershipYear: templeYear(),
+        tierId: fees.registrationTier?.id ?? null,
+        source: "registration",
       };
       memberCheck = { ...newMemberValues, createdAt: new Date(), validationStatus: null };
     } else {
@@ -616,12 +614,17 @@ router.post("/", async (req, res) => {
           employer: membersTable.employer,
           membershipYear: membersTable.membershipYear,
           validationStatus: membersTable.validationStatus,
+          tierId: membersTable.tierId,
         })
         .from(membersTable)
         .where(eq(membersTable.id, memberId));
       if (!existingMember) {
         return res.status(400).json({ error: "The specified temple member record does not exist." });
       }
+      if (advanceMembershipRenewal && existingMember.membershipYear === LIFETIME_YEAR) {
+        return res.status(400).json({ error: "A permanent membership never expires, so it does not need renewing." });
+      }
+      membershipFee = annualFeeForMember(fees, existingMember.tierId);
       if (!membershipStatus(existingMember.createdAt, undefined, existingMember.membershipYear).isActive) {
         return res.status(400).json({ error: "This membership expired on December 31. Renew it for the current calendar year before registering a student." });
       }
@@ -629,6 +632,9 @@ router.post("/", async (req, res) => {
         return res.status(400).json({ error: "The home address must match the address on the member record. Confirm or update the member address before registering." });
       }
       memberCheck = existingMember;
+    }
+    if ((isNewMember || advanceMembershipRenewal) && membershipFee === null) {
+      return res.status(503).json({ error: "The annual membership fee is not configured. Please contact the administration." });
     }
     const primaryContacts = resolvePrimaryParentContacts(
       primaryMemberRole as PrimaryMemberRole,
@@ -916,31 +922,6 @@ router.patch("/bulk/status", async (req, res) => {
   } catch (err) {
     req.log.error({ err }, "Failed to bulk update student status");
     res.status(500).json({ error: "Failed to update student status" });
-  }
-});
-
-// DELETE /api/admin/students/bulk — bulk delete
-router.delete("/bulk", async (req, res) => {
-  if (!await requireVerifiedAdmin(req, res)) return;
-  try {
-    const { codes } = req.body as { codes: string[] };
-    if (!Array.isArray(codes) || codes.length === 0) {
-      return res.status(400).json({ error: "No student codes provided" });
-    }
-    await db
-      .delete(studentsTable)
-      .where(inArray(studentsTable.studentCode, codes));
-    await writeAudit(req, {
-      moduleName: "Student Registration",
-      actionType: "Delete",
-      entityName: `Bulk Delete (${codes.length} students)`,
-      entityId:   codes.join(", "),
-      previousValue: { codes },
-    });
-    res.json({ success: true, deleted: codes.length });
-  } catch (err) {
-    req.log.error({ err }, "Failed to bulk delete students");
-    res.status(500).json({ error: "Failed to delete students" });
   }
 });
 
@@ -2269,29 +2250,6 @@ router.patch("/:code/status", async (req, res) => {
   } catch (err) {
     req.log.error({ err }, "Failed to update student status");
     res.status(500).json({ error: "Failed to update status" });
-  }
-});
-
-// DELETE /api/admin/students/:code
-router.delete("/:code", async (req, res) => {
-  if (!await requireVerifiedAdmin(req, res)) return;
-  try {
-    const [student] = await db
-      .select({ id: studentsTable.id })
-      .from(studentsTable)
-      .where(eq(studentsTable.studentCode, req.params.code));
-    if (!student) return res.status(404).json({ error: "Student not found" });
-    await db.delete(studentsTable).where(eq(studentsTable.id, student.id));
-    await writeAudit(req, {
-      moduleName: "Student Registration",
-      actionType: "Delete",
-      entityName: req.params.code,
-      entityId:   req.params.code,
-    });
-    res.json({ success: true });
-  } catch (err) {
-    req.log.error({ err }, "Failed to delete student");
-    res.status(500).json({ error: "Failed to delete student" });
   }
 });
 

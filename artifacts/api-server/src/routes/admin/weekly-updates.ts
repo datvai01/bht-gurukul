@@ -1,14 +1,13 @@
-import { Router, type IRouter } from "express";
+import { Router, type IRouter, type Request, type Response } from "express";
 import { db } from "@workspace/db";
 import {
   weeklyUpdatesTable,
   coursesTable,
   courseLevelsTable,
   courseSectionsTable,
-  teachersTable,
-  teacherAssignmentsTable,
 } from "@workspace/db/schema";
-import { eq, desc, and, or, sql } from "drizzle-orm";
+import { eq, desc } from "drizzle-orm";
+import { levelScope, staffKey, staffOf } from "../../lib/staff-session";
 
 const router: IRouter = Router();
 
@@ -48,39 +47,49 @@ function mapUpdate(u: typeof weeklyUpdatesTable.$inferSelect) {
   };
 }
 
-/** Strips all non-digit characters from a phone string. */
-function digitsOnly(s: string) { return s.replace(/\D/g, ""); }
+/** Staff other than admins change only the updates they wrote. Answers 404 or 403 when not allowed. */
+async function loadOwnUpdate(req: Request, res: Response) {
+  const [existing] = await db.select().from(weeklyUpdatesTable).where(eq(weeklyUpdatesTable.id, Number(req.params.id)));
+  if (!existing) { res.status(404).json({ error: "Not found" }); return null; }
+  const staff = staffOf(req)!;
+  if (!staff.isAdmin && existing.createdBy?.toLowerCase() !== staffKey(staff)) {
+    res.status(403).json({ error: "You can change only the updates you wrote." });
+    return null;
+  }
+  return existing;
+}
 
-// ── Helper: get teacher row by email OR phone (digits-normalized) ──
-async function getTeacher(email?: string, phone?: string) {
-  if (!email && !phone) return null;
-  const conditions = [];
-  if (email) conditions.push(eq(teachersTable.email, email));
-  // Normalize both sides so "(740) 555-0101" matches "7405550101"
-  if (phone) conditions.push(
-    eq(sql`regexp_replace(${teachersTable.phone}, '[^0-9]', '', 'g')`, digitsOnly(phone))
-  );
-  const [teacher] = await db.select().from(teachersTable).where(or(...conditions));
-  return teacher ?? null;
+/** An update must be for a class the author teaches. */
+async function mayPostTo(req: Request, res: Response): Promise<boolean> {
+  const scope = await levelScope(staffOf(req)!);
+  if (scope === null) return true;
+  const { courseId, levelId, sectionId } = req.body as { courseId?: unknown; levelId?: unknown; sectionId?: unknown };
+  const levels = await db.select({ id: courseLevelsTable.id, courseId: courseLevelsTable.courseId }).from(courseLevelsTable);
+  let allowed = levelId
+    ? scope.has(Number(levelId)) && (!courseId || levels.some(l => l.id === Number(levelId) && l.courseId === Number(courseId)))
+    : levels.some(l => l.courseId === Number(courseId) && scope.has(l.id));
+  if (allowed && sectionId) {
+    const [section] = await db.select({ levelId: courseSectionsTable.courseLevelId }).from(courseSectionsTable)
+      .where(eq(courseSectionsTable.id, Number(sectionId)));
+    allowed = section?.levelId === Number(levelId);
+  }
+  if (!allowed) res.status(403).json({ error: "You can post updates only for classes assigned to you." });
+  return allowed;
 }
 
 // GET /api/admin/weekly-updates
 // Admin → all; Teacher/Assistant → only their sections
 router.get("/", async (req, res) => {
   try {
-    const role  = (req.headers["x-user-role"]  as string) ?? "";
-    const email = (req.headers["x-user-email"] as string) ?? "";
+    const staff = staffOf(req)!;
 
     let rows = await db
       .select()
       .from(weeklyUpdatesTable)
       .orderBy(desc(weeklyUpdatesTable.createdAt));
 
-    // Scope non-admin classroom roles to their own updates
-    const SCOPED_ROLES = new Set(["teacher", "assistant", "course_coordinator"]);
-    if (SCOPED_ROLES.has(role)) {
-      rows = rows.filter((r) => r.createdBy === email);
-    }
+    // Everyone except admins sees the updates they wrote
+    if (!staff.isAdmin) rows = rows.filter((r) => r.createdBy?.toLowerCase() === staffKey(staff));
 
     res.json(rows.map(mapUpdate));
   } catch (err) {
@@ -93,48 +102,14 @@ router.get("/", async (req, res) => {
 // Returns courses+levels+sections scoped by teacher role
 router.get("/form-meta", async (req, res) => {
   try {
-    const role  = (req.headers["x-user-role"]  as string) ?? "";
-    const email = req.headers["x-user-email"] as string | undefined;
-    const phone = req.headers["x-user-phone"] as string | undefined;
-
     const courses  = await db.select().from(coursesTable).orderBy(coursesTable.name);
     const levels   = await db.select().from(courseLevelsTable).orderBy(courseLevelsTable.levelNumber);
     const sections = await db.select().from(courseSectionsTable).orderBy(courseSectionsTable.id);
 
-    // Scope teacher to assigned courses AND level ranges
-    const SCOPED_ROLES_FM = new Set(["teacher", "assistant", "course_coordinator"]);
-    type Assign = { courseId: number; levelFrom: number; levelTo: number };
-    let teacherAssignments: Assign[] | null = null;
-    if (SCOPED_ROLES_FM.has(role)) {
-      const teacher = await getTeacher(email, phone);
-      if (teacher) {
-        teacherAssignments = await db
-          .select({
-            courseId:  teacherAssignmentsTable.courseId,
-            levelFrom: teacherAssignmentsTable.levelFrom,
-            levelTo:   teacherAssignmentsTable.levelTo,
-          })
-          .from(teacherAssignmentsTable)
-          .where(eq(teacherAssignmentsTable.teacherId, teacher.id));
-      }
-    }
-
-    const allowedCourseIds = teacherAssignments ? teacherAssignments.map((a) => a.courseId) : null;
-
-    const filteredCourses = allowedCourseIds
-      ? courses.filter((c) => allowedCourseIds!.includes(c.id))
-      : courses;
-
-    const filteredLevels = teacherAssignments
-      ? levels.filter((l) =>
-          teacherAssignments!.some(
-            (a) =>
-              a.courseId === l.courseId &&
-              l.levelNumber >= a.levelFrom &&
-              l.levelNumber <= a.levelTo
-          )
-        )
-      : levels;
+    const scope = await levelScope(staffOf(req)!);
+    const filteredLevels = scope === null ? levels : levels.filter((l) => scope.has(l.id));
+    const courseIds = new Set(filteredLevels.map((l) => l.courseId));
+    const filteredCourses = scope === null ? courses : courses.filter((c) => courseIds.has(c.id));
 
     const allowedLevelIds = filteredLevels.map((l) => l.id);
     const filteredSections = sections.filter((s) => allowedLevelIds.includes(s.courseLevelId));
@@ -152,12 +127,9 @@ router.get("/form-meta", async (req, res) => {
 
 // POST /api/admin/weekly-updates
 router.post("/", async (req, res) => {
-  const role = (req.headers["x-user-role"] as string) ?? "";
-  if (role === "assistant") {
-    return res.status(403).json({ error: "Assistants do not have permission to create weekly updates." });
-  }
   try {
-    const email = (req.headers["x-user-email"] as string) ?? "unknown";
+    const staff = staffOf(req)!;
+    if (!await mayPostTo(req, res)) return;
     const {
       courseId, courseName, levelId, levelName, sectionId, sectionName,
       weekStart, weekEnd, title, content,
@@ -184,8 +156,8 @@ router.post("/", async (req, res) => {
         reminders:      reminders || null,
         attachmentLink: attachmentLink || null,
         status:         status === "Published" ? "Published" : "Draft",
-        teacherName:    teacherName ?? email,
-        createdBy:      email,
+        teacherName:    staff.isAdmin ? teacherName ?? staff.name : staff.name,
+        createdBy:      staffKey(staff),
         publishedAt:    status === "Published" ? new Date() : null,
       })
       .returning();
@@ -199,22 +171,17 @@ router.post("/", async (req, res) => {
 
 // PUT /api/admin/weekly-updates/:id
 router.put("/:id", async (req, res) => {
-  const role = (req.headers["x-user-role"] as string) ?? "";
-  if (role === "assistant") {
-    return res.status(403).json({ error: "Assistants do not have permission to edit weekly updates." });
-  }
   try {
     const id    = parseInt(req.params.id);
-    const email = (req.headers["x-user-email"] as string) ?? "unknown";
+    const staff = staffOf(req)!;
+    const existing = await loadOwnUpdate(req, res);
+    if (!existing || !await mayPostTo(req, res)) return;
     const {
       courseId, courseName, levelId, levelName, sectionId, sectionName,
       weekStart, weekEnd, title, content,
       topicsCovered, homework, upcomingPlan, reminders, attachmentLink,
       status, teacherName,
     } = req.body;
-
-    const [existing] = await db.select().from(weeklyUpdatesTable).where(eq(weeklyUpdatesTable.id, id));
-    if (!existing) return res.status(404).json({ error: "Not found" });
 
     const wasPublished = existing.status === "Published";
     const nowPublished = status === "Published";
@@ -238,7 +205,7 @@ router.put("/:id", async (req, res) => {
         reminders:      reminders || null,
         attachmentLink: attachmentLink || null,
         status:         nowPublished ? "Published" : "Draft",
-        teacherName:    teacherName ?? email,
+        teacherName:    staff.isAdmin ? teacherName ?? staff.name : staff.name,
         publishedAt:    nowPublished ? (wasPublished ? existing.publishedAt : new Date()) : null,
         updatedAt:      new Date(),
       })
@@ -254,12 +221,9 @@ router.put("/:id", async (req, res) => {
 
 // PATCH /api/admin/weekly-updates/:id/publish
 router.patch("/:id/publish", async (req, res) => {
-  const role = (req.headers["x-user-role"] as string) ?? "";
-  if (role === "assistant") {
-    return res.status(403).json({ error: "Assistants do not have permission to publish weekly updates." });
-  }
   try {
     const id = parseInt(req.params.id);
+    if (!await loadOwnUpdate(req, res)) return;
     const [item] = await db
       .update(weeklyUpdatesTable)
       .set({ status: "Published", publishedAt: new Date(), updatedAt: new Date() })
@@ -275,12 +239,9 @@ router.patch("/:id/publish", async (req, res) => {
 
 // DELETE /api/admin/weekly-updates/:id
 router.delete("/:id", async (req, res) => {
-  const role = (req.headers["x-user-role"] as string) ?? "";
-  if (role === "assistant") {
-    return res.status(403).json({ error: "Assistants do not have permission to delete weekly updates." });
-  }
   try {
     const id = parseInt(req.params.id);
+    if (!await loadOwnUpdate(req, res)) return;
     await db.delete(weeklyUpdatesTable).where(eq(weeklyUpdatesTable.id, id));
     res.json({ success: true });
   } catch (err) {

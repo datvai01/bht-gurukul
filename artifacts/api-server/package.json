@@ -19,6 +19,7 @@
     "cookie-parser": "^1.4.7",
     "cors": "^2",
     "drizzle-orm": "catalog:",
+    "exceljs": "^4.4.0",
     "express": "^5",
     "nodemailer": "^8.0.3",
     "pino": "^9",

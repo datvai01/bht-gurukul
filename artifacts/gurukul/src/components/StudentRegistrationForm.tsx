@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { adminApi, type CurrentRegistrationSummary, type RegistrationBalance } from "@/lib/adminApi";
-import { membershipEndYear, membershipExpiryLabel, membershipStatus, templeYear } from "@/lib/membership";
+import { membershipEndYear, membershipExpiryLabel, membershipStatus, PERMANENT_MEMBERSHIP_YEAR, templeYear } from "@/lib/membership";
 import { type PrimaryMemberRole } from "@/lib/primary-member";
 import {
   AddressFields, EMPTY_ADDRESS, formatAddressParts, isCompleteAddress, parseAddress, validateAddressParts,
@@ -79,7 +79,7 @@ const GRADES = [
   "7th","8th","9th","10th","11th","12th",
 ];
 
-const EMPLOYERS_LIST = [
+export const EMPLOYERS_LIST = [
   "Accenture",
   "Amazon",
   "American Electric Power (AEP)",
@@ -185,7 +185,7 @@ export type MetaCourse = { id: number; name: string; icon: string; fee?: number 
 function courseTiming(course: MetaCourse | undefined | null): string {
   return course?.schedule?.trim() || "Timing to be announced";
 }
-type Meta         = { nextCode: string; courses: MetaCourse[] };
+type Meta         = { courses: MetaCourse[] };
 
 function minimumAgeForCourse(course: MetaCourse | undefined): number {
   const match = course?.ageGroup?.match(/\b(\d+)\s*(?:\+|(?:-|–|to)\s*\d+)/i);
@@ -204,6 +204,7 @@ type FoundMember  = {
   membershipYear: number | null;
   createdAt: string;
   validationStatus?: string | null;
+  membershipFee?: number | null; // annual fee of this member's membership type
   memFeeStatus: string | null;
   memFeePaid: number;
   memFeeDue: number;
@@ -537,7 +538,9 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
 
   // ── Fee settings (loaded from portal settings) ──
   // Fees come only from administrator configuration; null means not configured.
-  const [membershipFee, setMembershipFee] = useState<number | null>(null);
+  const [newMemberFee, setMembershipFee] = useState<number | null>(null);
+  // An existing member pays the fee of their own membership type.
+  const membershipFee = isExistingMember === true && foundMember?.membershipFee != null ? foundMember.membershipFee : newMemberFee;
   // One-time Bag & Supplies fee for new students (administrator setting; $11.00 by default).
   const [bagSuppliesFee, setBagSuppliesFee] = useState<number | null>(11);
   // Whether the student is registering with BHT Gurukul for the first time (set by the duplicate check).
@@ -2459,7 +2462,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
               </div>
             )}
 
-            {isExistingMember === true && membershipFee !== null && (
+            {isExistingMember === true && membershipFee !== null && (foundMember?.membershipYear ?? 0) < PERMANENT_MEMBERSHIP_YEAR && (
               <p className="text-sm text-amber-800">
                 Membership is <strong>${membershipFee}/year</strong> and always ends on <strong>December 31</strong>.
               </p>

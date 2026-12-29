@@ -264,7 +264,6 @@ export default function UserManagement() {
           role:             form.role,
           assignedCourseId: form.role === "course_coordinator" ? form.assignedCourseId : null,
           curriculumYear:   form.role === "course_coordinator" ? form.curriculumYear : undefined,
-          updatedById:      currentUser?.id,
         });
         toast.success(`${form.name} updated.`);
         await load();
@@ -276,7 +275,6 @@ export default function UserManagement() {
           role:             form.role,
           assignedCourseId: form.role === "course_coordinator" ? form.assignedCourseId : null,
           curriculumYear:   form.role === "course_coordinator" ? form.curriculumYear : undefined,
-          createdById:      currentUser?.id,
         }) as { admin: AdminUser; pin: string; linkedExistingTeacher?: boolean };
         toast.success(`Account created! Share the PIN with ${form.name}.`);
         if (result.linkedExistingTeacher) {
@@ -297,7 +295,7 @@ export default function UserManagement() {
   async function handleResetPin(a: AdminUser) {
     setResetting(a.id);
     try {
-      const result = await adminApi.adminUsers.resetPin(a.id, { updatedById: currentUser?.id }) as { pin: string };
+      const result = await adminApi.adminUsers.resetPin(a.id) as { pin: string };
       setPinReveal({ id: a.id, pin: result.pin, name: a.name, copied: false });
       setShowPin(true);
       toast.success("PIN reset. Share the new PIN securely.");

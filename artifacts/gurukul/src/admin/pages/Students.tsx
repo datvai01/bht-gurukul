@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect, useCallback, useRef } from "react";
 import { adminApi } from "@/lib/adminApi";
 import { StudentRegistrationForm } from "@/components/StudentRegistrationForm";
 import { SelectionBar } from "../components/email/SelectionBar";
+import { DeleteRecordsDialog } from "../components/members/DeleteRecordsDialog";
 import { SendEmailDialog } from "../components/email/SendEmailDialog";
 import { addAll, allSelected, hiddenCount } from "../components/email/selection";
 import { usePortalSettings } from "../contexts/PortalSettingsContext";
@@ -776,7 +777,7 @@ function EditStudentPanel({
 type MetaSection  = { id: number; sectionName: string };
 type MetaLevel    = { id: number; levelNumber: number; className: string; sections: MetaSection[] };
 type MetaCourse   = { id: number; name: string; icon: string; fee?: number | null; levels: MetaLevel[] };
-type Meta         = { nextCode?: string; courses: MetaCourse[] };
+type Meta         = { courses: MetaCourse[] };
 
 // ─── Register Student Panel ──────────────────────────────────────────────────
 // Quick-access drawer around the shared registration form, so registrations from the Students
@@ -1371,7 +1372,7 @@ export default function Students() {
   // ── panels / dialogs
   const [editStudent,    setEditStudent]    = useState<Student | null>(null);
   const [showRegister,   setShowRegister]   = useState(false);
-  const [confirmDelete,  setConfirmDelete]  = useState(false);
+  const [deleteCodes,    setDeleteCodes]    = useState<string[] | null>(null);
   const [paymentDrawer,  setPaymentDrawer]  = useState<Student | null>(null);
   const [confirmInactive, setConfirmInactive] = useState(false);
   const [confirmActive,   setConfirmActive]   = useState(false);
@@ -1557,21 +1558,6 @@ export default function Students() {
       setActionLoading(false);
       setConfirmInactive(false);
       setConfirmActive(false);
-    }
-  }
-
-  async function doBulkDelete() {
-    setActionLoading(true);
-    try {
-      await adminApi.students.bulkDelete(selectedArray);
-      toast.success(`${selectedArray.length} student(s) deleted`);
-      setSelected(new Set());
-      loadStudents();
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to delete");
-    } finally {
-      setActionLoading(false);
-      setConfirmDelete(false);
     }
   }
 
@@ -1810,7 +1796,7 @@ export default function Students() {
           </Button>
           {isAdmin && (
             <Button size="sm" variant="outline" className="gap-1.5 h-8 text-xs rounded-lg text-red-600 border-red-300 hover:bg-red-50"
-              onClick={() => setConfirmDelete(true)}>
+              onClick={() => setDeleteCodes(selectedArray)}>
               <Trash2 className="w-3.5 h-3.5" /> Delete Selected
             </Button>
           )}
@@ -1976,7 +1962,7 @@ export default function Students() {
                       {isAdmin && (
                         <button
                           title="Delete student"
-                          onClick={() => { setSelected(new Set([s.id])); setConfirmDelete(true); }}
+                          onClick={() => setDeleteCodes([s.id])}
                           className="p-1 rounded hover:bg-red-50 text-muted-foreground hover:text-red-600 transition-colors"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -2046,15 +2032,11 @@ export default function Students() {
         />
       )}
 
-      {confirmDelete && (
-        <ConfirmDialog
-          danger
-          title={`Delete ${selected.size} Student${selected.size !== 1 ? "s" : ""}?`}
-          message={`This will permanently remove ${selected.size} student record${selected.size !== 1 ? "s" : ""} including all enrollments, attendance, and payment data. This cannot be undone.`}
-          confirmLabel={`Delete ${selected.size} Student${selected.size !== 1 ? "s" : ""}`}
-          loading={actionLoading}
-          onConfirm={doBulkDelete}
-          onCancel={() => { setConfirmDelete(false); if (selected.size === 1) setSelected(new Set()); }}
+      {deleteCodes && (
+        <DeleteRecordsDialog
+          studentCodes={deleteCodes}
+          onClose={() => setDeleteCodes(null)}
+          onDeleted={() => { setDeleteCodes(null); setSelected(new Set()); loadStudents(); }}
         />
       )}
 

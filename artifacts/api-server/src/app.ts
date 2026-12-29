@@ -4,9 +4,17 @@ import pinoHttp from "pino-http";
 import path from "path";
 import { fileURLToPath } from "url";
 import router from "./routes";
+import { proxyHops } from "./lib/client-address";
 import { logger } from "./lib/logger";
 
 const app: Express = express();
+
+// Lets req.ip be the visitor's address instead of the proxy's (see lib/client-address.ts).
+const hops = proxyHops();
+app.set("trust proxy", hops ?? false);
+if (hops === null) {
+  logger.warn("TRUST_PROXY_HOPS is not set: limits on verification codes per visitor address are off.");
+}
 
 app.use(
   pinoHttp({

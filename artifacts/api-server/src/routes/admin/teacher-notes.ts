@@ -1,25 +1,22 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 import { db } from "@workspace/db";
 import { teacherNotesTable } from "@workspace/db/schema";
 import { and, eq, desc, count } from "drizzle-orm";
+import { staffKey, staffOf } from "../../lib/staff-session";
 
 const NOTE_LIMIT = 25;
 
 const router = Router();
 
-/** Normalize to email (as-is) or digits-only phone — whichever is present. */
-function resolveOwnerKey(email?: string, phone?: string): string | null {
-  if (email) return email.toLowerCase().trim();
-  if (phone) return phone.replace(/\D/g, "");
-  return null;
+/** Notes belong to the signed-in person, by email or else phone digits. */
+function ownerKeyOf(req: Request): string | null {
+  const staff = staffOf(req);
+  return staff ? staffKey(staff) : null;
 }
 
 // GET /api/admin/teacher-notes  — all notes for the authenticated teacher
 router.get("/", async (req, res) => {
-  const ownerKey = resolveOwnerKey(
-    req.headers["x-user-email"] as string | undefined,
-    req.headers["x-user-phone"] as string | undefined,
-  );
+  const ownerKey = ownerKeyOf(req);
   if (!ownerKey) return res.status(401).json({ error: "Not authenticated" });
 
   const notes = await db
@@ -33,10 +30,7 @@ router.get("/", async (req, res) => {
 
 // POST /api/admin/teacher-notes  — create a note
 router.post("/", async (req, res) => {
-  const ownerKey = resolveOwnerKey(
-    req.headers["x-user-email"] as string | undefined,
-    req.headers["x-user-phone"] as string | undefined,
-  );
+  const ownerKey = ownerKeyOf(req);
   if (!ownerKey) return res.status(401).json({ error: "Not authenticated" });
 
   const { content, date, color } = req.body as {
@@ -63,10 +57,7 @@ router.post("/", async (req, res) => {
 
 // PUT /api/admin/teacher-notes/:id  — update content / color
 router.put("/:id", async (req, res) => {
-  const ownerKey = resolveOwnerKey(
-    req.headers["x-user-email"] as string | undefined,
-    req.headers["x-user-phone"] as string | undefined,
-  );
+  const ownerKey = ownerKeyOf(req);
   if (!ownerKey) return res.status(401).json({ error: "Not authenticated" });
 
   const id = Number(req.params.id);
@@ -90,10 +81,7 @@ router.put("/:id", async (req, res) => {
 
 // DELETE /api/admin/teacher-notes/:id
 router.delete("/:id", async (req, res) => {
-  const ownerKey = resolveOwnerKey(
-    req.headers["x-user-email"] as string | undefined,
-    req.headers["x-user-phone"] as string | undefined,
-  );
+  const ownerKey = ownerKeyOf(req);
   if (!ownerKey) return res.status(401).json({ error: "Not authenticated" });
 
   const id = Number(req.params.id);

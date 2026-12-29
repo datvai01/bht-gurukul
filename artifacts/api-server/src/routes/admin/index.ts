@@ -1,4 +1,5 @@
 import { Router, type IRouter } from "express";
+import { adminGate } from "./gate";
 import adminUsersRouter from "./admin-users";
 import teachersRouter from "./teachers";
 import studentsRouter from "./students";
@@ -20,8 +21,13 @@ import adminTasksRouter from "./admin-tasks";
 import dashboardStatsRouter from "./dashboard-stats";
 import bulkEmailRouter from "./bulk-email";
 import emailSettingsRouter from "./email-settings";
+import membershipTiersRouter from "./membership-tiers";
+import recordsRouter from "./records";
 
 const router: IRouter = Router();
+
+// Every route below is closed unless lib/admin-access.ts opens it.
+router.use(adminGate);
 
 router.use("/dashboard", dashboardStatsRouter);
 router.use("/admin-users", adminUsersRouter);
@@ -44,5 +50,7 @@ router.use("/audit", auditRouter);
 router.use("/tasks", adminTasksRouter);
 router.use("/bulk-email", bulkEmailRouter);
 router.use("/email-settings", emailSettingsRouter);
+router.use("/membership-tiers", membershipTiersRouter);
+router.use("/records", recordsRouter);
 
 export default router;

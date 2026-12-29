@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback } from "react";
 import { useLocation } from "wouter";
+import type { LoginResult } from "./auth";
 import { SESSION_EXPIRED_FLAG, useAuth } from "./AuthContext";
 import { getDefaultRoute } from "./rbac";
 import { Button } from "@/components/ui/button";
@@ -40,8 +41,8 @@ export default function AdminLogin() {
   const [error,      setError]      = useState("");
   const [loading,    setLoading]    = useState(false);
 
-  // Step 2: the emailed sign-in code (admins only)
-  const [codeSentTo, setCodeSentTo] = useState<string | null>(null);
+  // Step 2: the emailed sign-in code
+  const [codeSent,   setCodeSent]   = useState<LoginResult | null>(null);
   const [code,       setCode]       = useState("");
   const [notice,     setNotice]     = useState("");
 
@@ -50,7 +51,7 @@ export default function AdminLogin() {
     try {
       if (sessionStorage.getItem(SESSION_EXPIRED_FLAG)) {
         sessionStorage.removeItem(SESSION_EXPIRED_FLAG);
-        setNotice("Your session ended after 2 hours. Please sign in again.");
+        setNotice("Your session has ended. Please sign in again.");
       }
     } catch { /* ignore */ }
   }, []);
@@ -68,11 +69,11 @@ export default function AdminLogin() {
 
   // Refresh CAPTCHA after a failed login attempt
   useEffect(() => {
-    if (error && !codeSentTo) refreshCaptcha();
-  }, [error, codeSentTo, refreshCaptcha]);
+    if (error && !codeSent) refreshCaptcha();
+  }, [error, codeSent, refreshCaptcha]);
 
   function startOver() {
-    setCodeSentTo(null);
+    setCodeSent(null);
     setCode("");
     setSecret("");
     setError("");
@@ -95,13 +96,8 @@ export default function AdminLogin() {
     setLoading(true);
     setNotice("");
     try {
-      const result = await login(credential.trim(), secret);
-      if (result.status === "signed-in") {
-        setLocation(getDefaultRoute(result.user.role));
-      } else {
-        setCodeSentTo(result.maskedEmail);
-        setCode("");
-      }
+      setCodeSent(await login(credential.trim(), secret));
+      setCode("");
     } catch (err: any) {
       setError(err?.message ?? "Login failed. Please try again.");
     } finally {
@@ -111,11 +107,12 @@ export default function AdminLogin() {
 
   async function handleVerify(e: React.FormEvent) {
     e.preventDefault();
+    if (!codeSent) return;
     setError("");
     setNotice("");
     setLoading(true);
     try {
-      const user = await verifyCode(code);
+      const user = await verifyCode(codeSent.kind, code);
       setLocation(getDefaultRoute(user.role));
     } catch (err: any) {
       // An expired or locked code needs the password again.
@@ -134,11 +131,9 @@ export default function AdminLogin() {
     setLoading(true);
     try {
       const result = await login(credential.trim(), secret);
-      if (result.status === "code-sent") {
-        setCodeSentTo(result.maskedEmail);
-        setCode("");
-        setNotice(`A new code was sent to ${result.maskedEmail}.`);
-      }
+      setCodeSent(result);
+      setCode("");
+      setNotice(`A new code was sent to ${result.maskedEmail}.`);
     } catch (err: any) {
       setError(err?.message ?? "Could not send a new code.");
     } finally {
@@ -168,7 +163,7 @@ export default function AdminLogin() {
 
           <div className="p-8">
             <h2 className="text-xl font-bold text-secondary mb-6 text-center">
-              {codeSentTo ? "Check your email" : "Sign in to continue"}
+              {codeSent ? "Check your email" : "Sign in to continue"}
             </h2>
 
             {notice && (
@@ -186,10 +181,10 @@ export default function AdminLogin() {
               </div>
             )}
 
-            {codeSentTo ? (
+            {codeSent ? (
               <form onSubmit={handleVerify} className="space-y-5" data-testid="admin-code-form">
                 <p className="text-sm text-muted-foreground text-center">
-                  We emailed a 6-digit sign-in code to <span className="font-semibold text-secondary">{codeSentTo}</span>.
+                  We emailed a 6-digit sign-in code to <span className="font-semibold text-secondary">{codeSent.maskedEmail}</span>.
                   It expires in 10 minutes.
                 </p>
                 <div className="space-y-2">

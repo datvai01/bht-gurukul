@@ -1,17 +1,20 @@
 import { Router, type IRouter } from "express";
 import bcrypt from "bcryptjs";
 import { db } from "@workspace/db";
-import { portalUsersTable, adminUsersTable, teachersTable } from "@workspace/db/schema";
-import { eq } from "drizzle-orm";
-import { clearAdminSessionCookie, setAdminSessionCookie } from "../lib/admin-session";
+import { portalUsersTable, adminUsersTable } from "@workspace/db/schema";
+import { and, eq, isNull, lte, or, sql } from "drizzle-orm";
+import { clearAdminSessionCookie, isSameOriginRequest, setAdminSessionCookie } from "../lib/admin-session";
+import { adminAttemptKey, clearAttempts, startAttempt, throttleMessage } from "../lib/login-throttle";
+import { clearPortalSessionCookie, loadStaff, setPortalSessionCookie, teacherByPhone } from "../lib/staff-session";
 import {
-  ADMIN_CODE_TTL_SECONDS,
-  clearAdminLoginChallengeCookie,
+  clearLoginChallengeCookie,
+  LOGIN_CODE_TTL_SECONDS,
   maskEmail,
-  startAdminLoginChallenge,
-  verifyAdminLoginChallenge,
-} from "../lib/admin-login-challenge";
+  startLoginChallenge,
+  verifyLoginChallenge,
+} from "../lib/login-challenge";
 import { isValidMemberEmail } from "../lib/member-phone";
+import { clearPublicMemberAccessCookie } from "../lib/public-member-access";
 
 const router: IRouter = Router();
 
@@ -85,6 +88,7 @@ function adminSessionBody(admin: AdminRow, sessionExpiresAt: Date) {
 // is { verificationRequired: true, maskedEmail }. No session exists until step 2 succeeds.
 router.post("/admin-login", async (req, res) => {
   clearAdminSessionCookie(res);
+  clearPortalSessionCookie(res);
   // The challenge cookie is left alone here: a throttled resend must not void the code already sent.
   try {
     const { credential, secret } = req.body as { credential?: string; secret?: string };
@@ -99,9 +103,12 @@ router.post("/admin-login", async (req, res) => {
         .where(eq(adminUsersTable.role, "super_admin")).limit(1);
       if (!admin) return res.status(401).json({ error: "Invalid credentials." });
       if (admin.status !== "active") return res.status(403).json({ error: "Account is inactive." });
+      const wait = startAttempt(adminAttemptKey("super"));
+      if (wait) return res.status(429).json({ error: throttleMessage(wait) });
       if (!(await bcrypt.compare(secret, admin.pinHash))) {
         return res.status(401).json({ error: "Invalid email or password." });
       }
+      clearAttempts(adminAttemptKey("super"));
     } else {
       // Regular admin: phone + 4-digit PIN
       const cleanPhone = credential.replace(/\D/g, "");
@@ -115,9 +122,12 @@ router.post("/admin-login", async (req, res) => {
         .where(eq(adminUsersTable.phone, cleanPhone)).limit(1);
       if (!admin) return res.status(401).json({ error: "Invalid phone number or PIN." });
       if (admin.status !== "active") return res.status(403).json({ error: "Account is inactive. Contact the super admin." });
+      const wait = startAttempt(adminAttemptKey(cleanPhone));
+      if (wait) return res.status(429).json({ error: throttleMessage(wait) });
       if (!(await bcrypt.compare(secret, admin.pinHash))) {
         return res.status(401).json({ error: "Invalid phone number or PIN." });
       }
+      clearAttempts(adminAttemptKey(cleanPhone));
     }
 
     const email = verificationEmailFor(admin);
@@ -126,9 +136,9 @@ router.post("/admin-login", async (req, res) => {
         error: "No valid email address is on file for this account, so a sign-in code cannot be sent. Ask the super admin to add one.",
       });
     }
-    const started = await startAdminLoginChallenge(res, admin.id, email);
+    const started = await startLoginChallenge(res, "admin", admin.id, email);
     if (!started.ok) return res.status(started.status).json({ error: started.error });
-    return res.json({ verificationRequired: true, maskedEmail: maskEmail(email), expiresInSeconds: ADMIN_CODE_TTL_SECONDS });
+    return res.json({ verificationRequired: true, maskedEmail: maskEmail(email), expiresInSeconds: LOGIN_CODE_TTL_SECONDS });
   } catch (err) {
     console.error("[admin-login]", err);
     return res.status(500).json({ error: "Internal server error." });
@@ -139,12 +149,13 @@ router.post("/admin-login", async (req, res) => {
 // Step 2: checks the emailed code and starts a two-hour admin session.
 router.post("/admin-login/verify", async (req, res) => {
   clearAdminSessionCookie(res);
+  clearPortalSessionCookie(res);
   try {
-    const verified = await verifyAdminLoginChallenge(req, res, (req.body as { code?: unknown })?.code);
+    const verified = await verifyLoginChallenge(req, res, "admin", (req.body as { code?: unknown })?.code);
     if (!verified.ok) return res.status(verified.status).json({ error: verified.error });
 
     const [admin] = await db.select().from(adminUsersTable)
-      .where(eq(adminUsersTable.id, verified.adminId)).limit(1);
+      .where(eq(adminUsersTable.id, verified.accountId)).limit(1);
     if (!admin || admin.status !== "active") {
       return res.status(403).json({ error: "Account is inactive. Contact the super admin." });
     }
@@ -160,14 +171,25 @@ router.post("/admin-login/verify", async (req, res) => {
 // ── POST /api/auth/admin-logout ───────────────────────────────────────────────
 router.post("/admin-logout", (_req, res) => {
   clearAdminSessionCookie(res);
-  clearAdminLoginChallengeCookie(res);
+  clearPortalSessionCookie(res);
+  clearLoginChallengeCookie(res, "admin");
+  clearLoginChallengeCookie(res, "portal");
+  res.json({ success: true });
+});
+
+// ── POST /api/auth/parent-logout ──────────────────────────────────────────────
+// Ends the Parents Portal access that an emailed code opened in this browser.
+router.post("/parent-logout", (_req, res) => {
+  clearPublicMemberAccessCookie(res);
   res.json({ success: true });
 });
 
 // ── POST /api/auth/pin-login ──────────────────────────────────────────────────
-// Teacher / assistant login via portal_users table. Unchanged.
+// Teacher / assistant sign-in via portal_users, step 1: phone + 4-digit PIN. A correct PIN emails a
+// 6-digit code to the address in Staff Management; no session exists until step 2 succeeds.
 router.post("/pin-login", async (req, res) => {
   clearAdminSessionCookie(res);
+  clearPortalSessionCookie(res);
   try {
     const { phone, pin } = req.body as { phone?: string; pin?: string };
     if (!phone || !pin) {
@@ -194,150 +216,114 @@ router.post("/pin-login", async (req, res) => {
       return res.status(403).json({ error: "Account is inactive. Contact your administrator." });
     }
 
-    // Check lock
-    if (user.lockedUntil && user.lockedUntil > new Date()) {
-      const mins = Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000);
-      return res.status(429).json({ error: `Account locked. Try again in ${mins} minute${mins === 1 ? "" : "s"}.` });
+    // Count the attempt before checking the PIN, in one statement, so parallel guesses cannot get
+    // past the limit. The fifth attempt locks the account; a correct PIN clears it below.
+    const now = new Date();
+    const lockUntil = new Date(now.getTime() + LOCK_MINUTES * 60 * 1000).toISOString();
+    const [attempt] = await db.update(portalUsersTable).set({
+      loginAttempts: sql`CASE WHEN ${portalUsersTable.lockedUntil} IS NULL THEN ${portalUsersTable.loginAttempts} + 1 ELSE 1 END`,
+      lockedUntil: sql`CASE WHEN ${portalUsersTable.lockedUntil} IS NULL AND ${portalUsersTable.loginAttempts} + 1 >= ${MAX_ATTEMPTS}
+        THEN ${lockUntil}::timestamp ELSE NULL END`,
+      updatedAt: now,
+    }).where(and(
+      eq(portalUsersTable.id, user.id),
+      or(isNull(portalUsersTable.lockedUntil), lte(portalUsersTable.lockedUntil, now)),
+    )).returning({ count: portalUsersTable.loginAttempts });
+    if (!attempt) {
+      return res.status(429).json({ error: `Account locked after too many failed attempts. Try again in ${LOCK_MINUTES} minutes.` });
     }
 
-    const valid = await bcrypt.compare(pin, user.pinHash);
-    if (!valid) {
-      const attempts = user.loginAttempts + 1;
-      const locked   = attempts >= MAX_ATTEMPTS;
-      await db
-        .update(portalUsersTable)
-        .set({
-          loginAttempts: attempts,
-          lockedUntil: locked
-            ? new Date(Date.now() + LOCK_MINUTES * 60 * 1000)
-            : undefined,
-          updatedAt: new Date(),
-        })
-        .where(eq(portalUsersTable.id, user.id));
-
-      if (locked) {
-        return res.status(429).json({
-          error: `Too many failed attempts. Account locked for ${LOCK_MINUTES} minutes.`,
-        });
+    if (!await bcrypt.compare(pin, user.pinHash)) {
+      const remaining = MAX_ATTEMPTS - attempt.count;
+      if (remaining <= 0) {
+        return res.status(429).json({ error: `Too many failed attempts. Account locked for ${LOCK_MINUTES} minutes.` });
       }
-      const remaining = MAX_ATTEMPTS - attempts;
       return res.status(401).json({
         error: `Invalid phone number or PIN. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.`,
       });
     }
 
-    // Success — reset attempts and record login time
-    await db
-      .update(portalUsersTable)
-      .set({ loginAttempts: 0, lockedUntil: null, lastLoginAt: new Date(), updatedAt: new Date() })
+    await db.update(portalUsersTable)
+      .set({ loginAttempts: 0, lockedUntil: null, updatedAt: new Date() })
       .where(eq(portalUsersTable.id, user.id));
 
-    // Look up the teacher's email so the frontend can send X-User-Email on subsequent requests
-    const [teacherRow] = await db
-      .select({ email: teachersTable.email })
-      .from(teachersTable)
-      .where(eq(teachersTable.phone, clean))
-      .limit(1)
-      .catch(() => []);
-
-    return res.json({
-      id:          user.id,
-      name:        user.name,
-      phone:       user.phone,
-      pinChanged:  user.pinChanged ?? false,
-      email:       teacherRow?.email ?? null,
-      role:        user.role,
-      initials:    user.name.split(" ").map((p: string) => p[0]).join("").slice(0, 2).toUpperCase(),
-    });
+    const email = (await teacherByPhone(clean))?.email?.trim().toLowerCase();
+    if (!isValidMemberEmail(email)) {
+      return res.status(409).json({
+        error: "No valid email address is on file for you, so a sign-in code cannot be sent. Ask the administrator to add it in Staff Management.",
+      });
+    }
+    const started = await startLoginChallenge(res, "portal", user.id, email);
+    if (!started.ok) return res.status(started.status).json({ error: started.error });
+    return res.json({ verificationRequired: true, maskedEmail: maskEmail(email), expiresInSeconds: LOGIN_CODE_TTL_SECONDS });
   } catch (err) {
     console.error("[pin-login]", err);
     return res.status(500).json({ error: "Internal server error." });
   }
 });
 
-// ── POST /api/auth/change-admin-pin ──────────────────────────────────────────
-// Change a regular admin's 4-digit PIN (updates adminUsersTable, marks pinChanged).
-router.post("/change-admin-pin", async (req, res) => {
+// ── POST /api/auth/pin-login/verify ───────────────────────────────────────────
+// Step 2: checks the emailed code and starts a two-hour teacher / assistant session.
+router.post("/pin-login/verify", async (req, res) => {
+  clearAdminSessionCookie(res);
+  clearPortalSessionCookie(res);
   try {
-    const { phone, currentPin, newPin } = req.body as {
-      phone?: string; currentPin?: string; newPin?: string;
-    };
-    if (!phone || !currentPin || !newPin) {
-      return res.status(400).json({ error: "phone, currentPin and newPin are required." });
+    const verified = await verifyLoginChallenge(req, res, "portal", (req.body as { code?: unknown })?.code);
+    if (!verified.ok) return res.status(verified.status).json({ error: verified.error });
+
+    const [user] = await db.select().from(portalUsersTable)
+      .where(eq(portalUsersTable.id, verified.accountId)).limit(1);
+    if (!user || user.status !== "active") {
+      return res.status(403).json({ error: "Account is inactive. Contact your administrator." });
     }
-    if (!/^\d{4}$/.test(newPin)) {
-      return res.status(400).json({ error: "New PIN must be exactly 4 digits." });
-    }
-
-    const clean = phone.replace(/\D/g, "");
-    const [admin] = await db
-      .select()
-      .from(adminUsersTable)
-      .where(eq(adminUsersTable.phone, clean))
-      .limit(1);
-
-    if (!admin) return res.status(404).json({ error: "Admin user not found." });
-    if (admin.status !== "active") return res.status(403).json({ error: "Account is inactive." });
-
-    const valid = await bcrypt.compare(currentPin, admin.pinHash);
-    if (!valid) return res.status(401).json({ error: "Current PIN is incorrect." });
-
-    if (await bcrypt.compare(newPin, admin.pinHash)) {
-      return res.status(400).json({ error: "New PIN must be different from current PIN." });
-    }
-
-    const newHash = await bcrypt.hash(newPin, 10);
-    await db
-      .update(adminUsersTable)
-      .set({ pinHash: newHash, pinChanged: true, updatedAt: new Date() })
-      .where(eq(adminUsersTable.id, admin.id));
-
-    return res.json({ success: true });
+    await db.update(portalUsersTable).set({ lastLoginAt: new Date() }).where(eq(portalUsersTable.id, user.id));
+    const teacher = await teacherByPhone(user.phone);
+    const sessionExpiresAt = setPortalSessionCookie(res, user.id);
+    return res.json({
+      id:          user.id,
+      name:        user.name,
+      phone:       user.phone,
+      pinChanged:  user.pinChanged ?? false,
+      email:       teacher?.email ?? null,
+      role:        user.role,
+      initials:    user.name.split(" ").map((p: string) => p[0]).join("").slice(0, 2).toUpperCase(),
+      sessionExpiresAt: sessionExpiresAt.toISOString(),
+    });
   } catch (err) {
-    console.error("[change-admin-pin]", err);
+    console.error("[pin-login/verify]", err);
     return res.status(500).json({ error: "Internal server error." });
   }
 });
 
 // ── POST /api/auth/change-pin ─────────────────────────────────────────────────
-// Change a teacher/assistant PIN (portalUsersTable). Marks pinChanged = true.
+// The signed-in person changes their own PIN, whichever kind of account they have. The account
+// comes from the session, never from the request. (The super admin has a password instead.)
 router.post("/change-pin", async (req, res) => {
   try {
-    const { phone, currentPin, newPin } = req.body as {
-      phone?: string; currentPin?: string; newPin?: string;
-    };
-    if (!phone || !currentPin || !newPin) {
-      return res.status(400).json({ error: "phone, currentPin and newPin are required." });
+    if (!isSameOriginRequest(req)) return res.status(403).json({ error: "A same-origin request is required." });
+    const staff = await loadStaff(req);
+    if (!staff) return res.status(401).json({ error: "Please sign in to continue.", code: "session-required" });
+    if (staff.role === "super_admin") return res.status(400).json({ error: "Use Change Password for this account." });
+
+    const { currentPin, newPin } = (req.body ?? {}) as { currentPin?: unknown; newPin?: unknown };
+    if (typeof currentPin !== "string" || typeof newPin !== "string" || !currentPin) {
+      return res.status(400).json({ error: "Enter your current PIN and a new PIN." });
     }
-    if (!/^\d{4}$/.test(newPin)) {
-      return res.status(400).json({ error: "New PIN must be exactly 4 digits." });
+    if (!/^\d{4}$/.test(newPin)) return res.status(400).json({ error: "New PIN must be exactly 4 digits." });
+
+    const table = staff.kind === "admin" ? adminUsersTable : portalUsersTable;
+    const key = staff.kind === "admin" ? adminAttemptKey(staff.phone ?? staff.id) : `portal-change:${staff.id}`;
+    const wait = startAttempt(key);
+    if (wait) return res.status(429).json({ error: throttleMessage(wait) });
+    const [account] = await db.select({ pinHash: table.pinHash }).from(table).where(eq(table.id, staff.id)).limit(1);
+    if (!account || !await bcrypt.compare(currentPin, account.pinHash)) {
+      return res.status(403).json({ error: "Current PIN is incorrect." });
     }
+    clearAttempts(key);
+    if (newPin === currentPin) return res.status(400).json({ error: "New PIN must be different from current PIN." });
 
-    const clean = phone.replace(/\D/g, "");
-    const [user] = await db
-      .select()
-      .from(portalUsersTable)
-      .where(eq(portalUsersTable.phone, clean))
-      .limit(1);
-
-    if (!user) return res.status(404).json({ error: "User not found." });
-    if (user.status === "inactive") {
-      return res.status(403).json({ error: "Account is inactive." });
-    }
-
-    const valid = await bcrypt.compare(currentPin, user.pinHash);
-    if (!valid) return res.status(401).json({ error: "Current PIN is incorrect." });
-
-    if (await bcrypt.compare(newPin, user.pinHash)) {
-      return res.status(400).json({ error: "New PIN must be different from current PIN." });
-    }
-
-    const newHash = await bcrypt.hash(newPin, 10);
-    await db
-      .update(portalUsersTable)
-      .set({ pinHash: newHash, pinChanged: true, updatedAt: new Date() })
-      .where(eq(portalUsersTable.id, user.id));
-
+    await db.update(table).set({ pinHash: await bcrypt.hash(newPin, 10), pinChanged: true, updatedAt: new Date() })
+      .where(eq(table.id, staff.id));
     return res.json({ success: true });
   } catch (err) {
     console.error("[change-pin]", err);

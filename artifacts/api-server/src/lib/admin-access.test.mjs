@@ -1,0 +1,40 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { accessFor } from "./admin-access.ts";
+import { clearAttempts, startAttempt } from "./login-throttle.ts";
+
+const admins = ["super_admin", "admin"];
+
+test("anything not listed is for admins only", () => {
+  for (const [method, path] of [
+    ["GET", "/audit"], ["POST", "/audit/purge"], ["GET", "/admin-users"], ["POST", "/portal-users"],
+    ["GET", "/members"], ["GET", "/members/5"], ["GET", "/students"], ["POST", "/records/delete"],
+    ["PUT", "/settings"], ["DELETE", "/courses/5"], ["GET", "/a-route-added-later"], ["GET", "/"],
+    ["POST", "/teachers"], ["DELETE", "/teachers/5"],
+  ]) assert.deepEqual([...accessFor(method, path)], admins, `${method} ${path}`);
+});
+
+test("unusual spellings of a path never match a more generous rule", () => {
+  for (const [method, path] of [
+    ["PATCH", "/members/%35"], ["PATCH", "/members/5/validate"], ["PATCH", "/Members/5"], ["GET", "//students/meta"],
+    ["DELETE", "/courses/%35"], ["DELETE", "/members/5"], ["GET", "/members/5/students/x"],
+  ]) assert.deepEqual([...accessFor(method, path)], admins, `${method} ${path}`);
+});
+
+test("registration routes stay open to parents, including HEAD and a trailing slash", () => {
+  assert.equal(accessFor("POST", "/members/lookup"), "public");
+  assert.equal(accessFor("GET", "/students/meta/"), "public");
+  assert.equal(accessFor("HEAD", "/students/meta"), "public");
+  assert.equal(accessFor("PATCH", "/members/12/renew"), "public");
+});
+
+test("sign-in attempts stop after five and open again after the window or a correct password", () => {
+  for (let i = 0; i < 5; i++) assert.equal(startAttempt("a", 0), 0);
+  assert.equal(startAttempt("a", 1), 15);
+  assert.equal(startAttempt("b", 1), 0);
+  assert.equal(startAttempt("a", 15 * 60_000 + 1), 0);
+  for (let i = 0; i < 4; i++) startAttempt("a", 15 * 60_000 + 2);
+  assert.ok(startAttempt("a", 15 * 60_000 + 3) > 0);
+  clearAttempts("a");
+  assert.equal(startAttempt("a", 15 * 60_000 + 4), 0);
+});

@@ -130,3 +130,12 @@ export async function verifyPublicMemberAccess(req: Request, memberId: number): 
     normalizeMemberPhone(member.phone) === identity.phone &&
     member.email?.trim().toLowerCase() === identity.email);
 }
+
+/** The existing member this browser proved to be, by the emailed code. New registrants are not members yet. */
+export async function verifiedMember(req: Request): Promise<{ memberId: number; phone: string; email: string } | null> {
+  const identity = getVerifiedPublicIdentity(req);
+  if (identity?.mode !== "existing" || identity.memberId === undefined) return null;
+  return await verifyPublicMemberAccess(req, identity.memberId)
+    ? { memberId: identity.memberId, phone: identity.phone, email: identity.email }
+    : null;
+}

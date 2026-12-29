@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { usePortalSettings } from "@/admin/contexts/PortalSettingsContext";
+import { useAuth } from "@/admin/AuthContext";
 
 type Assignment = {
   sectionId:   number | null;
@@ -355,6 +356,7 @@ type Teacher = {
   assignments:         Assignment[];
   curriculumYear:      string | null;
   lastLoginAt:         string | null;
+  canManage:           boolean;   // coordinators: only people who work in their course and no other
 };
 
 const CATEGORIES = ["Teacher", "Assistant"];
@@ -384,6 +386,8 @@ const emptyForm: FormState = {
 
 export default function Teachers() {
   const { activeYearsListLong, activeCurriculumYearLong } = usePortalSettings();
+  // Adding and deleting staff, and changing a phone or email, are for admins (the server enforces it).
+  const isAdmin = useAuth().user?.role === "admin";
   const [teachers,        setTeachers]        = useState<Teacher[]>([]);
   const [loading,         setLoading]         = useState(true);
   const [saving,          setSaving]          = useState(false);
@@ -420,8 +424,9 @@ export default function Teachers() {
   useEffect(() => { setPage(1); setPageInput("1"); }, [search, filterCat, filterYear, sortKey, sortAsc]);
 
   // Derive lists for dropdowns from loaded teachers
-  const assistantOptions = teachers.filter((t) => t.category === "Assistant");
-  const teacherOptions   = teachers.filter((t) => t.category !== "Assistant");
+  const pairable = (t: Teacher) => t.canManage || t.id === editing?.assistantId || t.id === editing?.linkedTeacherId;
+  const assistantOptions = teachers.filter((t) => t.category === "Assistant" && pairable(t));
+  const teacherOptions   = teachers.filter((t) => t.category !== "Assistant" && pairable(t));
 
   const filtered = useMemo(() => {
     const base = teachers.filter((t) => {
@@ -578,9 +583,9 @@ export default function Teachers() {
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <Button onClick={openAdd} className="gap-2 rounded-xl">
-            <Plus className="w-4 h-4" /> Add Staff
-          </Button>
+          {isAdmin && <Button onClick={openAdd} className="gap-2 rounded-xl">
+              <Plus className="w-4 h-4" /> Add Staff
+            </Button>}
         </div>
       </div>
 
@@ -844,6 +849,7 @@ export default function Teachers() {
                   {/* Actions */}
                   <td className="px-4 py-3">
                     <div className="flex gap-1.5">
+                      {t.canManage && (<>
                       <button
                         onClick={() => openEdit(t)}
                         title="Edit profile"
@@ -862,7 +868,8 @@ export default function Teachers() {
                           : <KeyRound className="w-3.5 h-3.5" />
                         }
                       </button>
-                      {deleteConfirm === t.id ? (
+                      </>)}
+                      {!isAdmin ? null : deleteConfirm === t.id ? (
                         <div className="flex gap-1">
                           <button onClick={() => handleDelete(t.id)} className="w-7 h-7 rounded-lg bg-red-500 text-white hover:bg-red-600 flex items-center justify-center">
                             <Check className="w-3 h-3" />
@@ -971,6 +978,7 @@ export default function Teachers() {
                 <Input
                   type="email"
                   placeholder="Email address"
+                  disabled={!isAdmin}
                   value={form.email}
                   onChange={(e) => setForm((f) => ({ ...f, email: e.target.value }))}
                   className="rounded-xl"
@@ -982,12 +990,17 @@ export default function Teachers() {
                 <Input
                   type="tel"
                   placeholder="(614) 555-0101"
+                  disabled={!isAdmin}
                   value={form.phone}
                   onChange={(e) => setForm((f) => ({ ...f, phone: formatUSPhone(e.target.value) }))}
                   maxLength={14}
                   className="rounded-xl"
                 />
-                <p className="text-xs text-muted-foreground">US 10-digit number — used as the login identifier for portal access.</p>
+                <p className="text-xs text-muted-foreground">
+                  {isAdmin
+                    ? "US 10-digit number — used as the login identifier for portal access. The sign-in code is sent to the email above."
+                    : "Only an administrator can change the email or phone, because they are used to sign in."}
+                </p>
               </div>
 
               <div className="space-y-1.5">
