@@ -106,7 +106,8 @@ export function Footer() {
           <p className="text-white/50 text-sm">
             © {new Date().getFullYear()} Bhartiya Hindu Temple Gurukul. All rights reserved.
           </p>
-          <div className="flex gap-6 text-sm text-white/50">
+          <div className="flex flex-wrap justify-center gap-x-6 gap-y-2 text-sm text-white/50">
+            <Link href="/policies" className="hover:text-accent transition-colors">Gurukul Policies</Link>
             <a href="#" className="hover:text-accent transition-colors">Privacy Policy</a>
             <a href="#" className="hover:text-accent transition-colors">Terms of Service</a>
             <Link href="/admin/login" className="hover:text-accent transition-colors">Admin</Link>

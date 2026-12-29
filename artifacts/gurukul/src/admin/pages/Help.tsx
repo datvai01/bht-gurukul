@@ -147,6 +147,7 @@ const SECTIONS: SpecSection[] = [
       "A temple member link (memberId) is required — you cannot save a registration without selecting a member.",
       "Only members with Active membership status can be selected. Expired members are excluded from search results.",
       "A single member (family) can have multiple students registered under them.",
+      "After every registration, by a parent or by staff, a confirmation with the student ID, courses and fees due is emailed to the member's address.",
     ],
     tips: [
       "Register the temple membership first (in Member Management) before trying to register a student.",
@@ -459,6 +460,7 @@ const SECTIONS: SpecSection[] = [
       { heading: "Change PIN (Teacher/Assistant)", detail: "Go to Settings → Account tab. Under Change PIN, enter your current PIN, then the new 4-digit PIN twice. Click Update PIN." },
       { heading: "Portal settings (Admin)", detail: "Go to Settings → Portal tab. Set the current Curriculum Year, default fee amounts, and other portal-wide defaults. Changes save immediately." },
       { heading: "Membership types and fees (Admin)", detail: "Go to Settings → Payments. Add or edit membership types and their fees, and choose the type new members get when they register a student. Fee changes apply to new charges only." },
+      { heading: "Gurukul policies (Admin)", detail: "Go to Settings → Policies to edit the policies parents agree to when they register a student. Start a line with # for a heading or - for a bullet point; the preview shows how parents will see it. Click Save Policies and the public policies page changes at once." },
       { heading: "Audit log retention (Admin)", detail: "Go to Settings → System tab. The Audit Log Retention field controls how many days of audit logs are kept before automatic deletion. Choose 7 Days (default) or 15 Days (max) using the preset buttons, or type a value between 1–15 and click Save." },
       { heading: "Manual audit purge (Admin)", detail: "On the Audit Log page (separate from Settings), there is a Purge Now button that immediately deletes all logs older than the configured retention period. Use this if you need to reclaim space before the next scheduled purge." },
     ],

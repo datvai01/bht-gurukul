@@ -43,6 +43,15 @@ function BalanceTable({ balance }: { balance: RegistrationBalance }) {
   );
 }
 
+function ConfirmationEmailNote({ email }: { email: string | null }) {
+  if (!email) return null;
+  return (
+    <p className="mt-2 text-sm text-muted-foreground break-words">
+      We are emailing these details to <span className="font-medium text-secondary">{email}</span>. If you do not see the email, check your spam folder.
+    </p>
+  );
+}
+
 // ─── Main page ────────────────────────────────────────────────────────────────
 
 export default function Register() {
@@ -154,7 +163,7 @@ export default function Register() {
           <div className="w-16 h-16 bg-primary/20 rounded-2xl flex items-center justify-center mx-auto mb-4">
             <BookOpen className="w-8 h-8 text-primary" />
           </div>
-          <h1 className="text-3xl sm:text-4xl font-display font-bold mb-3">
+          <h1 className="text-3xl sm:text-4xl font-display font-bold text-white mb-3">
             Student Registration
           </h1>
           <p className="text-white/80 text-lg">
@@ -192,6 +201,7 @@ export default function Register() {
                   <span className="font-semibold text-secondary">{success.name}</span> is registered for Academic Year {curriculumYear}{" "}
                   (Student ID <span className="font-mono font-semibold text-secondary">{success.code}</span>).
                 </p>
+                <ConfirmationEmailNote email={success.payment.confirmationEmail} />
               </div>
 
               {success.paidAmount != null && success.paidAmount > 0 && (
@@ -283,6 +293,7 @@ export default function Register() {
                         <span className="font-medium">{success.name}</span> has been registered. Payment is not required to
                         complete registration — choose how you would like to pay.
                       </p>
+                      <ConfirmationEmailNote email={success.payment.confirmationEmail} />
                     </div>
                   </div>
 

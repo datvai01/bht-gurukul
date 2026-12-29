@@ -7,9 +7,10 @@ import { Textarea } from "@/components/ui/textarea";
 import {
   Check, Lock, Bell, Globe, School, CalendarDays,
   Loader2, AlertCircle, CreditCard, Eye, EyeOff,
-  Home, Info, Phone, Shield, PlusCircle, Settings2, Mail,
+  Home, Info, Phone, Shield, PlusCircle, Settings2, Mail, ShieldCheck,
 } from "lucide-react";
 import { RegistrationQRCard } from "@/admin/components/RegistrationQRCard";
+import { PoliciesCard } from "@/admin/components/PoliciesCard";
 import { EmailSettingsCard } from "@/admin/components/EmailSettingsCard";
 import { MembershipFeesCard } from "@/admin/components/members/MembershipFeesCard";
 import { usePortalSettings, longToShort, shortToLong } from "../contexts/PortalSettingsContext";
@@ -18,13 +19,14 @@ import { changePin } from "../auth";
 import { adminApi } from "@/lib/adminApi";
 import { invalidateSiteContentCache } from "@/hooks/useSiteContent";
 
-type AdminTab = "academic" | "account" | "payments" | "website" | "system" | "email";
+type AdminTab = "academic" | "account" | "payments" | "website" | "policies" | "system" | "email";
 
 const ADMIN_TABS: { id: AdminTab; label: string; icon: React.ReactNode; superAdminOnly?: boolean }[] = [
   { id: "academic",  label: "Academic",  icon: <CalendarDays className="w-4 h-4" /> },
   { id: "account",   label: "Account",   icon: <Lock className="w-4 h-4" /> },
   { id: "payments",  label: "Payments",  icon: <CreditCard className="w-4 h-4" /> },
   { id: "website",   label: "Website",   icon: <Globe className="w-4 h-4" /> },
+  { id: "policies",  label: "Policies",  icon: <ShieldCheck className="w-4 h-4" /> },
   { id: "system",    label: "System",    icon: <Settings2 className="w-4 h-4" /> },
   { id: "email",     label: "Email",     icon: <Mail className="w-4 h-4" />, superAdminOnly: true },
 ];
@@ -964,6 +966,7 @@ export default function Settings() {
       {/* ══════════════════════════════════════════════
           TAB: EMAIL  (SMTP server and sender — super admin only)
       ══════════════════════════════════════════════ */}
+      {isAdmin && activeTab === "policies" && <PoliciesCard />}
       {isAdmin && user?.isSuperAdmin && activeTab === "email" && <EmailSettingsCard />}
 
       {/* ══════════════════════════════════════════════

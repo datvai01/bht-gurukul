@@ -81,9 +81,13 @@ before(async () => {
   await db.connect();
   savedSettings = await q("SELECT key, value FROM portal_settings WHERE key = ANY($1)", [FEE_KEYS]);
   await q("DELETE FROM member_access_challenges WHERE phone_hash LIKE 'admin-login:%'");
+  const loggedCount = () => readFileSync(LOG, "utf8").split("DEV: admin login verification code").length;
+  const seen = loggedCount();
   const login = await admin("POST", "/api/auth/admin-login", { credential: "admin@gurukul.org", secret: ADMIN_PASSWORD });
   assert.equal(login.status, 200, JSON.stringify(login.body));
-  await new Promise(r => setTimeout(r, 800));
+  // The API may take a moment to log this sign-in's code; an earlier code would be refused.
+  for (let i = 0; i < 60 && loggedCount() === seen; i++) await new Promise(r => setTimeout(r, 100));
+  await new Promise(r => setTimeout(r, 200));
   const verify = await admin("POST", "/api/auth/admin-login/verify", { code: latestAdminCode() });
   assert.equal(verify.status, 200, JSON.stringify(verify.body));
   for (const [key, data] of Object.entries({
@@ -189,7 +193,7 @@ test("a past membership year is not shown as active, and fees and split payments
 test("registration charges new members the chosen type and existing members their own", async () => {
   await admin("PUT", "/api/admin/membership-tiers/registration", { tierId: types.family.id });
   const [level] = await q(`SELECT l.id FROM course_levels l JOIN courses c ON c.id = l.course_id
-    WHERE l.status = 'Active' AND c.archived_at IS NULL AND c.fee IS NOT NULL AND c.age_group LIKE '5+%' ORDER BY l.id LIMIT 1`);
+    WHERE l.status = 'Active' AND c.archived_at IS NULL AND c.fee IS NOT NULL AND c.age_group LIKE '6+%' ORDER BY l.id LIMIT 1`);
   const parent = person("Joiner");
   const address = "123 Maple Dr, Powell, OH 43065";
   const student = extra => ({

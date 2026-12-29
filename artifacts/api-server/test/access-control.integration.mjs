@@ -258,7 +258,7 @@ test("an operations manager looks after students and members under their own nam
   assert.equal(lookup.status, 200, JSON.stringify(lookup.body));
   assert.equal((await who.coordinator.call("POST", "/api/admin/members/lookup", { phone: family.phone })).status, 403);
   const [level] = await q(`SELECT l.id FROM course_levels l JOIN courses c ON c.id = l.course_id
-    WHERE l.status = 'Active' AND c.archived_at IS NULL AND c.fee IS NOT NULL AND c.age_group LIKE '5+%' ORDER BY l.id LIMIT 1`);
+    WHERE l.status = 'Active' AND c.archived_at IS NULL AND c.fee IS NOT NULL AND c.age_group LIKE '6+%' ORDER BY l.id LIMIT 1`);
   const address = "123 Maple Dr, Powell, OH 43065";
   assert.equal((await call("PATCH", member, { address })).status, 200);
   const registered = await call("POST", "/api/admin/students", {

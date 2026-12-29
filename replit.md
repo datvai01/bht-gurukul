@@ -186,6 +186,16 @@ configured one, and a new member's phone and email must not already exist in BHT
   `student_fees` (one per student). The amount is the `bag_supplies_fee` setting ($11.00 by default);
   admins record its payment in the student's Payment Details drawer.
 
+**Policies:** administrators edit the policies in Settings → Policies (setting `gurukul_policies`, plain text
+with `# ` headings and `- ` bullets, never blank, changes audited). Until the first save the starter text in
+`lib/policies.ts` is shown. The public page `/policies` reads `GET /api/settings/policies`, and the agreement on
+the registration form links to it in a new tab.
+
+**Confirmation email:** every saved registration (website or staff) emails the member the student ID, courses,
+timing, fees due and next step (`lib/registration-email.ts`, wording in `lib/registration-email-content.ts`). It
+is sent in the background with the settings under "Email delivery"; a failure is logged and never affects the
+registration.
+
 **Admin configuration required before public registration opens** (Settings + Course Management):
 Registration curriculum year, Registration Open/Close dates, **Session Start/End dates**, annual
 membership fee (Settings → Payments), and a **fee on every course**. Missing values block registration with a clear message.

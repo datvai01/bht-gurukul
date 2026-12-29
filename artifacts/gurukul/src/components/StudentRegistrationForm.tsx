@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { adminApi, type CurrentRegistrationSummary, type RegistrationBalance } from "@/lib/adminApi";
 import { membershipEndYear, membershipExpiryLabel, membershipStatus, PERMANENT_MEMBERSHIP_YEAR, templeYear } from "@/lib/membership";
 import { type PrimaryMemberRole } from "@/lib/primary-member";
+import { POLICIES_URL } from "@/lib/policies";
 import {
   AddressFields, EMPTY_ADDRESS, formatAddressParts, isCompleteAddress, parseAddress, validateAddressParts,
   type AddressErrors, type AddressParts,
@@ -388,6 +389,7 @@ export type RegistrationPaymentInfo = {
   memberId?:   number;                      // resolved member id for the payment step
   isNewMember: boolean;                     // true if this was a brand-new temple member
   balance:     RegistrationBalance | null;  // server-computed outstanding fees
+  confirmationEmail: string | null;         // where the confirmation email is sent
 };
 
 type Props = {
@@ -446,6 +448,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
   const [advanceRenewal, setAdvanceRenewal] = useState(false);
   const lookupSequence = useRef(0);
   const registrationSequence = useRef(0);
+  const studentPrefilled = useRef(false); // the student fields hold a selected child's saved details
 
   const [addressParts, setAddressParts] = useState<AddressParts>({ ...EMPTY_ADDRESS });
   const [addressPartsErrors, setAddressPartsErrors] = useState<AddressErrors>({});
@@ -679,6 +682,13 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
           parentSetters[previous][field]("");
         }
       }
+      const memberEmployer = primaryMember.employer?.trim();
+      if (memberEmployer && current[previous].employer === memberEmployer) {
+        parentSetters[previous].employer("");
+        parentSetters[previous].employerOther("");
+      }
+      // Messages about the previous parent's fields no longer apply.
+      setErrors(prev => Object.fromEntries(Object.entries(prev).filter(([field]) => !field.startsWith(previous))));
     }
     for (const field of ["name", "phone", "email"] as const) {
       if (memberValues[field] && !current[role][field].trim()) parentSetters[role][field](memberValues[field]);
@@ -870,7 +880,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
     setMemberContextToken(null);
     setResolvedMemberId(null);
     setLinkedStudents([]);
-    setPrefillSource(null);
+    releasePrefilledStudent();
     setSelectedExistingStudent(null);
     setCurrentRegistration(null);
     setRegistrationError("");
@@ -1089,7 +1099,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
     setAddressSaving(false);
     setAddressSaveError("");
     setLinkedStudents([]);
-    setPrefillSource(null);
+    releasePrefilledStudent();
     setSelectedExistingStudent(null);
     setCurrentRegistration(null);
     setRegistrationError("");
@@ -1294,9 +1304,27 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
     }
   }
 
+  function clearStudentDetails() {
+    studentPrefilled.current = false;
+    for (const clear of [setFirstName, setLastName, setDob, setGrade, setVolunteerArea]) clear("");
+    for (const parent of Object.values(parentSetters)) {
+      for (const clear of Object.values(parent)) clear("");
+    }
+    setVolunteerParent(false);
+    setErrors({});
+  }
+
+  // Lets go of the selected child. Details copied from their record go with them, so they are never
+  // left in another child's registration; details the parent typed are kept.
+  function releasePrefilledStudent() {
+    setPrefillSource(null);
+    if (studentPrefilled.current) clearStudentDetails();
+  }
+
   // ── Pre-fill Phase 2 fields from an existing student record ──
   function prefillFromStudent(s: LinkedStudent) {
     setPrefillSource(s);
+    studentPrefilled.current = true;
     // Split stored full name into first / last
     const nameParts = (s.name ?? "").trim().split(/\s+/);
     setFirstName(nameParts[0] ?? "");
@@ -1596,6 +1624,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
         memberId:    result.memberId,
         isNewMember: result.isNewMember || isExistingMember === false,
         balance:     result.balance,
+        confirmationEmail: result.confirmationEmail,
       });
     } catch (err: unknown) {
       if (!isExistingMember && errorStatus(err) === 409 && errorCode(err) === "identity-exists") {
@@ -1661,6 +1690,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
             setSelectedExistingStudent(null);
             setCurrentRegistration(null);
             setPrefillSource(null);
+            clearStudentDetails();
             setPhase("member-check");
           }}
           readOnly
@@ -1678,6 +1708,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
             setSelectedExistingStudent(null);
             setCurrentRegistration(null);
             setPrefillSource(null);
+            clearStudentDetails();
             setPhase("member-check");
           }}>
             Register a different student
@@ -1790,7 +1821,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
           onChangeSelection={() => {
             setSelectedExistingStudent(null);
             setCurrentRegistration(null);
-            setPrefillSource(null);
+            releasePrefilledStudent();
             setExistingAction(null);
             setPhase("member-check");
           }}
@@ -1993,7 +2024,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
                   setLookupValue("");
                   setLookupError("");
                   setLinkedStudents([]);
-                  setPrefillSource(null);
+                  releasePrefilledStudent();
                   setSelectedExistingStudent(null);
                   setCurrentRegistration(null);
                   registrationSequence.current++;
@@ -2067,7 +2098,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
                       setResolvedMemberId(null);
                       setMemberContextToken(null);
                       setLinkedStudents([]);
-                      setPrefillSource(null);
+                      releasePrefilledStudent();
                       setSelectedExistingStudent(null);
                       setCurrentRegistration(null);
                       registrationSequence.current++;
@@ -2247,14 +2278,14 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
                         summary={currentRegistration}
                         selectedAction={existingAction}
                         onSelectAction={action => { setExistingAction(action); setMemberChoiceError(""); setEditorError(""); }}
-                        onChangeSelection={() => { setSelectedExistingStudent(null); setCurrentRegistration(null); setPrefillSource(null); setExistingAction(null); setRegistrationError(""); }}
+                        onChangeSelection={() => { setSelectedExistingStudent(null); setCurrentRegistration(null); releasePrefilledStudent(); setExistingAction(null); setRegistrationError(""); }}
                         readOnly={!adminMode}
                       />
                     )}
                     <div className="pt-1 border-t border-blue-200">
                       <button
                         type="button"
-                        onClick={() => { setPrefillSource(null); setSelectedExistingStudent(null); setCurrentRegistration(null); setExistingAction(null); setRegistrationError(""); registrationSequence.current++; setErrors({}); }}
+                        onClick={() => { releasePrefilledStudent(); setSelectedExistingStudent(null); setCurrentRegistration(null); setExistingAction(null); setRegistrationError(""); registrationSequence.current++; setErrors({}); }}
                         className={`text-sm font-medium flex items-center gap-1.5 transition-colors ${
                           prefillSource === null
                             ? "text-primary font-semibold"
@@ -3076,7 +3107,10 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
           />
           <span className="text-sm text-secondary leading-relaxed">
             I have read and agree to the{" "}
-            <span className="font-semibold text-primary">Bhartiya Hindu Temple Gurukul policies</span>,
+            {/* Opens in a new tab so the details entered so far are kept. */}
+            <a href={POLICIES_URL} target="_blank" rel="noopener noreferrer" className="font-semibold text-primary underline underline-offset-2">
+              Bhartiya Hindu Temple Gurukul policies<span className="sr-only"> (opens in a new tab)</span>
+            </a>,
             including attendance requirements, code of conduct, and fee payment terms. I understand that after
             submission, subjects cannot be added, removed, or replaced from this site; changes must be requested
             through the Gurukul Administration.

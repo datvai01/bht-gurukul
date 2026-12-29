@@ -63,6 +63,17 @@ function loggedCodes(kind) {
     .filter(Boolean);
 }
 
+// The console email provider logs each message's recipient and subject instead of sending it.
+async function confirmationLogged(email, studentCode) {
+  const pattern = new RegExp(`to[^:\\n]*:\\s*\\S*"${email.replace(/[.+]/g, "\\$&")}"[^]{0,80}subject[^:\\n]*:\\s*\\S*"BHT Gurukul registration: [^"\\n]*\\(${studentCode}\\)"`, "g");
+  let found = 0;
+  for (let i = 0; i < 30 && !found; i++) {
+    found = [...readFileSync(LOG, "utf8").matchAll(pattern)].length;
+    if (!found) await sleep(100);
+  }
+  return found;
+}
+
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 async function requestMemberCode(call, body, expectedStatus = 200, opts = {}) {
   const before = loggedCodes("member").length;
@@ -438,6 +449,8 @@ test("new member registration succeeds end to end and creates all fee rows", asy
   assert.ok(res.body.studentId > 0);
   assert.ok(res.body.memberId > 0);
   assert.ok(res.body.memberCode);
+  assert.equal(res.body.confirmationEmail, identity.email);
+  assert.equal(await confirmationLogged(identity.email, res.body.studentCode), 1);
   const expectedTotal = 50 + bagFee + membershipFee;
   assert.equal(res.body.balance.total, expectedTotal);
   assert.equal(res.body.balance.memberValidated, false);

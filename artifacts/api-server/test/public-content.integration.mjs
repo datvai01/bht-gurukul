@@ -229,6 +229,13 @@ test("public settings expose only whitelisted keys and never secrets", async () 
   assert.equal(key in again.body, false);
 });
 
+test("the Gurukul policies are public, and the page's data has only the text and its date", async () => {
+  const { status, body } = await pub("GET", "/api/settings/policies");
+  assert.equal(status, 200);
+  assert.deepEqual(Object.keys(body).sort(), ["text", "updatedAt"]);
+  assert.ok(body.text.trim().length > 0);
+});
+
 test("parent feeds reject unauthenticated visitors and forged identity", async () => {
   for (const call of [pub, client(FORGED), client({ Cookie: "public_member_access=forged.value" })]) {
     for (const path of ["/api/weekly-updates", "/api/weekly-updates?phone=6145550100", "/api/admin-messages"]) {

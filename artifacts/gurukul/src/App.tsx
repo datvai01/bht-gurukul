@@ -15,6 +15,7 @@ import Calendar from "@/pages/Calendar";
 import ParentsPortal from "@/pages/ParentsPortal";
 import Contact from "@/pages/Contact";
 import Register from "@/pages/Register";
+import Policies from "@/pages/Policies";
 import NotFound from "@/pages/not-found";
 import StudentsCorner from "@/pages/StudentsCorner";
 import AdminApp from "@/admin/AdminApp";
@@ -59,6 +60,7 @@ function Router() {
             <Route path="/calendar" component={Calendar} />
             <Route path="/parents" component={ParentsPortal} />
             <Route path="/register" component={Register} />
+            <Route path="/policies" component={Policies} />
             <Route path="/students-corner" component={StudentsCorner} />
             <Route path="/contact" component={Contact} />
             <Route component={NotFound} />

@@ -41,7 +41,7 @@ export function htmlToText(html: string): string {
   return text.split("\n").map(line => line.trim()).join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-function escapeHtml(value: string): string {
+export function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[ch]!);
 }
 

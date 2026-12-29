@@ -291,6 +291,26 @@ test("role-based route access, authentication and forged cookies are enforced", 
   }
 });
 
+test("administrators edit the policies parents agree to; blank or oversized text is refused", async () => {
+  const anon = client();
+  const save = (value, call = admin, opts) => call("PUT", "/api/admin/settings", { settings: { gurukul_policies: value } }, opts);
+  const before = (await anon("GET", "/api/settings/policies")).body;
+  const text = "# Test heading\n- <b>Shown as text</b>";
+  assert.equal((await save(text, anon)).status, 401);
+  assert.equal((await save(text, admin, { origin: "https://evil.example" })).status, 403);
+  assert.equal((await save("  \n ")).status, 400);
+  assert.equal((await save("x".repeat(20_001))).status, 400);
+  assert.deepEqual((await anon("GET", "/api/settings/policies")).body, before);
+
+  assert.equal((await save(text)).status, 200);
+  const after = (await anon("GET", "/api/settings/policies")).body;
+  assert.equal(after.text, text);
+  assert.ok(after.updatedAt);
+  const [audit] = await q("SELECT entity_name, new_value FROM audit_logs WHERE entity_id = 'gurukul_policies' AND created_at >= $1 ORDER BY id DESC LIMIT 1", [STARTED]);
+  assert.equal(audit.entity_name, "Gurukul Policies");
+  assert.ok(JSON.stringify(audit.new_value).includes("Test heading"));
+});
+
 test("settings validate input, hide secrets, audit labelled changes and add curriculum years idempotently", async () => {
   const initial = await admin("GET", "/api/admin/settings");
   assert.equal(initial.status, 200);

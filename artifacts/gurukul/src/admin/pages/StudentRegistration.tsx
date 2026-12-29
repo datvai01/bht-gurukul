@@ -1,15 +1,15 @@
 import { useState } from "react";
 import { useLocation } from "wouter";
-import { StudentRegistrationForm } from "@/components/StudentRegistrationForm";
+import { StudentRegistrationForm, type RegistrationPaymentInfo } from "@/components/StudentRegistrationForm";
 import { CheckCircle2, Users, ArrowRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 
 export default function StudentRegistration() {
   const [, setLocation] = useLocation();
-  const [success, setSuccess] = useState<{ code: string; name: string } | null>(null);
+  const [success, setSuccess] = useState<{ code: string; name: string; confirmationEmail: string | null } | null>(null);
 
-  function handleSuccess(studentCode: string, studentName: string) {
-    setSuccess({ code: studentCode, name: studentName });
+  function handleSuccess(studentCode: string, studentName: string, { confirmationEmail }: RegistrationPaymentInfo) {
+    setSuccess({ code: studentCode, name: studentName, confirmationEmail });
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
@@ -33,6 +33,9 @@ export default function StudentRegistration() {
                 {success.code}
               </span>
             </p>
+            {success.confirmationEmail && (
+              <p className="text-sm text-muted-foreground mt-2">A confirmation is being emailed to {success.confirmationEmail}.</p>
+            )}
           </div>
           <div className="flex flex-col sm:flex-row gap-3 justify-center">
             <Button variant="outline" onClick={handleAnother}>

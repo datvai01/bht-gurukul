@@ -108,7 +108,7 @@ export const adminApi = {
       policyAccepted?: boolean;
       studentCode?: string;
       enrollments: { courseLevelId: number; sectionId?: number | null; enrollDate?: string; amountDue?: string }[];
-    }) => request<{ success: boolean; studentCode: string; studentId: number; memberId: number; memberCode: string | null; isNewMember: boolean; balance: RegistrationBalance | null }>("POST", "/students", data),
+    }) => request<{ success: boolean; studentCode: string; studentId: number; memberId: number; memberCode: string | null; isNewMember: boolean; balance: RegistrationBalance | null; confirmationEmail: string | null }>("POST", "/students", data),
     checkDuplicate: (data: { memberId: number; firstName: string; lastName: string; dob: string }) =>
       request<DuplicateStudentCheck>("POST", "/students/check-duplicate", data),
     paymentBalance: (studentCode: string, memberId: number) =>

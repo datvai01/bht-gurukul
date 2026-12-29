@@ -45,7 +45,7 @@ export async function seedIfEmpty() {
           curriculumYear: "2027-28",
           description:
             "Hindi classes focus on building foundational language skills while connecting students to Indian culture, stories, and traditions.",
-          ageGroup: "5+ years",
+          ageGroup: "6+ years",
           level: "Beginner, Intermediate & Advanced",
           schedule: "Sundays 10:00 AM – 11:00 AM",
           instructor: "TBD",
@@ -69,7 +69,7 @@ export async function seedIfEmpty() {
           curriculumYear: "2027-28",
           description:
             "Dharma classes focus on teaching Hindu values, ethics, traditions, and spiritual knowledge in an engaging and age-appropriate way.",
-          ageGroup: "5+ years",
+          ageGroup: "6+ years",
           level: "Beginner, Intermediate & Advanced",
           schedule: "Sundays 9:00 AM – 10:00 AM",
           instructor: "TBD",
@@ -94,7 +94,7 @@ export async function seedIfEmpty() {
           curriculumYear: "2027-28",
           description:
             "Telugu classes aim to help students learn reading, writing, and conversational Telugu while preserving linguistic heritage.",
-          ageGroup: "5+ years",
+          ageGroup: "6+ years",
           level: "Beginner, Intermediate & Advanced",
           schedule: "Saturdays 10:00 AM – 11:00 AM",
           instructor: "TBD",
@@ -118,7 +118,7 @@ export async function seedIfEmpty() {
           curriculumYear: "2027-28",
           description:
             "Tamil classes introduce students to one of the oldest classical languages, focusing on literacy and cultural richness.",
-          ageGroup: "5+ years",
+          ageGroup: "6+ years",
           level: "Beginner, Intermediate & Advanced",
           schedule: "Saturdays 11:00 AM – 12:00 PM",
           instructor: "TBD",
@@ -142,7 +142,7 @@ export async function seedIfEmpty() {
           curriculumYear: "2027-28",
           description:
             "Sanskrit classes provide an introduction to the ancient language of scriptures, focusing on pronunciation, vocabulary, and basic grammar.",
-          ageGroup: "7+ years (recommended)",
+          ageGroup: "6+ years",
           level: "Beginner, Intermediate & Advanced",
           schedule: "Sundays 11:00 AM – 12:00 PM",
           instructor: "TBD",
@@ -166,7 +166,7 @@ export async function seedIfEmpty() {
           curriculumYear: "2027-28",
           description:
             "Gujarati classes help students learn reading, writing, and speaking skills while staying connected to Gujarati culture and traditions.",
-          ageGroup: "5+ years",
+          ageGroup: "6+ years",
           level: "Beginner, Intermediate & Advanced",
           schedule: "Saturdays 12:00 PM – 1:00 PM",
           instructor: "TBD",

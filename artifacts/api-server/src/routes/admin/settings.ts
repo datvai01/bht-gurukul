@@ -5,6 +5,7 @@ import { eq } from "drizzle-orm";
 import { writeAudit } from "../../lib/audit";
 import { getVerifiedAdmin, isSameOriginRequest } from "../../lib/admin-session";
 import { REGISTRATION_TIER_KEY } from "../../lib/membership-fees";
+import { checkPolicies, POLICIES_KEY } from "../../lib/policies";
 
 const router: IRouter = Router();
 
@@ -37,6 +38,7 @@ const AUDITED_SETTING_LABELS: Record<string, string> = {
   stripe_membership_fee:        "Annual Membership Fee",
   stripe_course_fee:            "Default Course Fee",
   bag_supplies_fee:             "Bag & Supplies Fee",
+  [POLICIES_KEY]:               "Gurukul Policies",
 };
 
 // Write-only secrets: never returned by GET. The response carries a
@@ -122,6 +124,11 @@ router.put("/", async (req, res) => {
     }
     if (typeof v !== "string") {
       res.status(400).json({ error: `Setting "${k}" must be a string.` });
+      return;
+    }
+    const policiesError = k === POLICIES_KEY ? checkPolicies(v) : null;
+    if (policiesError) {
+      res.status(400).json({ error: policiesError });
       return;
     }
     if (k.endsWith("_configured") && SECRET_KEYS.has(k.slice(0, -"_configured".length))) {

@@ -97,7 +97,7 @@ export default function Home() {
               </p>
               <div className="flex flex-wrap gap-3 mb-8">
                 <Button size="lg" asChild>
-                  <Link href="/parents">Enroll Your Child</Link>
+                  <Link href="/register">Enroll Your Child</Link>
                 </Button>
                 <Button size="lg" variant="outline" asChild>
                   <Link href="/courses">Explore Courses</Link>
@@ -302,7 +302,7 @@ export default function Home() {
             </div>
             <div className="flex gap-3 shrink-0">
               <Button asChild className="bg-accent text-secondary hover:bg-accent/90 font-bold">
-                <Link href="/parents">Enroll Now</Link>
+                <Link href="/register">Enroll Now</Link>
               </Button>
               <Button variant="outline" asChild className="text-white border-white hover:bg-white hover:text-secondary">
                 <Link href="/about">Learn More</Link>

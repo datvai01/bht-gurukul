@@ -245,7 +245,7 @@ export function PaymentSuccessCard({ amount }: { amount: number }) {
       <CheckCircle2 className="w-10 h-10 text-green-600 mx-auto" />
       <p className="font-bold text-green-800">Payment of ${amount.toFixed(2)} received!</p>
       <p className="text-sm text-green-700">
-        A confirmation will be sent to your registered email address.
+        Your payment is recorded on the registration.
       </p>
     </div>
   );

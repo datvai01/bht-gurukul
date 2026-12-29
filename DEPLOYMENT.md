@@ -72,7 +72,9 @@ SUPER_ADMIN_INITIAL_PASSWORD='…' pnpm --filter @workspace/scripts run bootstra
    **Payments → Membership Types and Fees**, set each type's fee and choose the one new members pay.
 4. **Course Management:** set each course's fee and confirm its class timing. Courses without a
    fee cannot be selected by parents.
-5. Create sections and add teachers and staff as needed.
+5. **Settings → Policies:** review the starter policies and save them. Parents agree to this text
+   when they register a student.
+6. Create sections and add teachers and staff as needed.
 
 Public registration stays closed until the session start date and registration window are set.
 

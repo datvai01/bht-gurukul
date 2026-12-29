@@ -26,6 +26,7 @@ import {
   markTempleDeskPending,
   registrationBalance,
 } from "../../lib/registration-balance";
+import { sendRegistrationConfirmation } from "../../lib/registration-email";
 import { allocateStudentCode } from "../../lib/student-code";
 import { pgErrorInfo } from "../../lib/pg-error";
 import {
@@ -861,6 +862,8 @@ router.post("/", async (req, res) => {
       newValue: { name: fullName, grade, curriculumYear: effectiveCurriculumYear, memberId },
     });
     const balance = await registrationBalance(db, newRegistration.studentCode, memberId);
+    // Sent in the background: a slow or failing mail server must not hold up a saved registration.
+    void sendRegistrationConfirmation(newRegistration.registrationId, balance, isNewMember);
     res.status(201).json({
       success: true,
       studentCode: newRegistration.studentCode,
@@ -869,6 +872,7 @@ router.post("/", async (req, res) => {
       memberCode: newRegistration.memberCode,
       isNewMember,
       balance,
+      confirmationEmail: memberCheck.email,
     });
   } catch (err: unknown) {
     if (err instanceof StudentSubjectsError) {

@@ -504,7 +504,7 @@ function CourseFormPanel({
     name:                editing?.name           ?? "",
     description:         editing?.description    ?? "",
     icon:                editing?.icon           ?? "📚",
-    ageGroup:            editing?.ageGroup       ?? "Ages 5–18",
+    ageGroup:            editing?.ageGroup       ?? "6+ years",
     schedule:            editing?.schedule       ?? "Sundays 9 AM–1 PM",
     instructor:          editing?.instructor     ?? "TBD",
     numLevels:           editing?.levels.length  ?? 6,
@@ -685,7 +685,7 @@ function CourseFormPanel({
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label className="text-xs font-semibold text-secondary mb-1 block">Age Group</label>
-              <Input value={form.ageGroup} onChange={e => setForm(f => ({ ...f, ageGroup: e.target.value }))} placeholder="e.g., Ages 5–18" />
+              <Input value={form.ageGroup} onChange={e => setForm(f => ({ ...f, ageGroup: e.target.value }))} placeholder="e.g., 6+ years" />
             </div>
             <div>
               <label className="text-xs font-semibold text-secondary mb-1 block">Class Timing (all levels)</label>
