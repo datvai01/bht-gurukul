@@ -21,15 +21,21 @@ The app runs as one Node.js process: the Express API also serves the built websi
 | `TRUST_PROXY_HOPS` | `1` on App Service (`2` if Front Door or Application Gateway is in front of it). Needed to limit how many verification codes one visitor can request; without it that limit is off and the API logs a warning at startup. |
 | `SUPER_ADMIN_INITIAL_PASSWORD` | Initial super admin password (12+ characters). Used only when the account does not exist yet. |
 | `MEMBER_EMAIL_PROVIDER` | `smtp` |
-| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Mail server for verification codes (for example Azure Communication Services SMTP, or Gmail with an app password). |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER`, `SMTP_PASS`, `SMTP_FROM` | Mail server for every email. For Gmail: `smtp.gmail.com`, `465`, `true`, the Gmail address, a Google [app password](https://myaccount.google.com/apppasswords), the Gmail address again. `deploy/azure/04-email.sh` sets all of them and keeps the password in Key Vault. |
 
 The same email settings are used for **Send Email** on Student and Member Management, which sends one
-message per recipient; make sure the SMTP account's sending limits suit your number of families. Sign-in and
+message per recipient; make sure the SMTP account's sending limits suit your number of families (regular Gmail: about 500 emails a day). Sign-in and
 registration codes use the same account, so a mailbox with a small daily limit can stop people signing in.
 
 **Campaigns** email one message per member with the same settings, and need `NODE_ENV=production` to send at all. Turn on
 **Always On** (App Service → Configuration → General settings): scheduled campaigns launch and close by themselves only
 while the API is running, and App Service stops an idle app without it.
+
+Releasing while emails are being sent is safe: servers share the work, and a server that is asked to stop finishes the
+emails it is sending (`artifacts/api-server/src/lib/email-lease.ts`). Update the database tables before the new version starts.
+
+**Browser protections** (which outside services pages may load, no display inside other websites, HTTPS only) are set in
+`artifacts/api-server/src/lib/security-headers.ts`. Add an address there before using a new outside service on a page.
 
 Do **not** set `SEED_DEMO_DATA` in production. The `gmail`/`resend` providers use Replit connectors
 and do not work on Azure; use `smtp`.

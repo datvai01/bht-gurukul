@@ -1,0 +1,40 @@
+# Copy to .github/workflows/deploy.yml. Run it from GitHub: Actions > Release website > Run workflow.
+# It never changes the database: run deploy/azure/03-database.sh first when a release changes the tables.
+name: Release website
+on: workflow_dispatch
+permissions:
+  contents: read
+  id-token: write
+concurrency: release
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    env:
+      TARGET: -g ${{ vars.AZURE_RG }} -n ${{ vars.AZURE_APP }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with: { version: 10.34.5 }
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: pnpm }
+      - run: bash deploy/azure/02-package.sh
+      - uses: azure/login@v2
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Start the new version beside the live site
+        run: |
+          az webapp start $TARGET --slot staging
+          az webapp deploy $TARGET --slot staging --type zip --src-path deploy/azure/build/gurukul.zip
+      - name: Check it
+        run: |
+          host=$(az webapp show $TARGET --slot staging --query defaultHostName -o tsv)
+          curl -fsS --retry 30 --retry-delay 10 --retry-all-errors -o /dev/null "https://$host/api/healthz"
+          curl -fsS --retry 5 --retry-delay 5 --retry-all-errors -o /dev/null "https://$host/api/settings"
+      - name: Switch over
+        run: az webapp deployment slot swap $TARGET --slot staging --target-slot production
+      - name: Stop the staging copy
+        if: always()
+        run: az webapp stop $TARGET --slot staging
