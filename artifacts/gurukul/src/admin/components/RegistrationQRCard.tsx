@@ -3,7 +3,7 @@ import { QRCodeCanvas } from "qrcode.react";
 import { Download, Copy, Check, QrCode } from "lucide-react";
 
 export function RegistrationQRCard() {
-  const registrationUrl = `${window.location.origin}/gurukul/register`;
+  const registrationUrl = `${window.location.origin}${import.meta.env.BASE_URL}register`;
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const [copied, setCopied] = useState(false);
 

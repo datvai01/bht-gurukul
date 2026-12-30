@@ -1,11 +1,10 @@
-import { Switch, Route, Router as WouterRouter, useLocation } from "wouter";
+import { Switch, Route, Router as WouterRouter } from "wouter";
 import { QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
 import { Navbar } from "@/components/layout/Navbar";
 import { Footer } from "@/components/layout/Footer";
-import { NaradJi } from "@/components/NaradJi";
 
 import Home from "@/pages/Home";
 import About from "@/pages/About";
@@ -36,9 +35,6 @@ const queryClient = new QueryClient({
 });
 
 function PublicLayout({ children }: { children: React.ReactNode }) {
-  const [location] = useLocation();
-  // Student's Corner has its own built-in Narad Ji assistant — skip the global one
-  const hideGlobalNarad = location.startsWith("/students-corner");
   return (
     <div className="flex flex-col min-h-screen">
       <Navbar />
@@ -46,7 +42,6 @@ function PublicLayout({ children }: { children: React.ReactNode }) {
         {children}
       </main>
       <Footer />
-      {!hideGlobalNarad && <NaradJi />}
     </div>
   );
 }

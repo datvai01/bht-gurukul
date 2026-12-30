@@ -113,11 +113,6 @@ const KB: KBEntry[] = [
     response:
       "📌 Assigning a Student to a Section\n\nStudents can be moved between sections within the same course level:\n\nMethod 1 — via Course Management:\n1. Go to Course Management → open the level\n2. Find the student in the enrolled list\n3. Use the section dropdown to reassign\n\nMethod 2 — via Student edit panel:\n1. Click the pencil (✏) icon on any student row\n2. Update the section in the Course Enrollment panel\n3. Save",
   },
-  {
-    keywords: ["backfill", "unlinked student", "link student to member", "student not linked", "member not linked", "fix member link", "link member", "no member"],
-    response:
-      "🔗 Linking Students to Temple Members\n\nEvery student must be linked to a Temple Member record. If a yellow banner appears on the Students page saying 'X students have no member link':\n\n1. Click 'Fix Now' — the system auto-matches students to members by phone number\n2. For students that can't be auto-matched, click the pencil (✏) to edit them and manually assign a member\n\nYou can also run the backfill at any time — it is safe to run multiple times.",
-  },
 
   // ── Payments ──────────────────────────────────────────────────────────────
   {

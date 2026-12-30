@@ -344,31 +344,31 @@ export default function Inventory() {
 
       {/* Table */}
       <div className="bg-white rounded-2xl border border-border overflow-hidden">
-        <div ref={tableRef} className="overflow-auto max-h-[560px]">
-          <table className="w-full text-sm">
+        <div ref={tableRef} className="fit-table-wrap max-h-[560px]">
+          <table className="fit-table fit-table-wide w-full text-sm">
             <thead className="bg-gray-50 border-b border-border sticky top-0 z-10">
               <tr>
-                <th className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("name")}>
+                <th className="text-left font-semibold text-muted-foreground px-4 py-3 cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("name")}>
                   Item Name<SortIcon col="name" />
                 </th>
-                <th className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap">Course / Level</th>
-                <th className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("category")}>
+                <th className="text-left font-semibold text-muted-foreground px-4 py-3">Course / Level</th>
+                <th className="text-left font-semibold text-muted-foreground px-4 py-3 cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("category")}>
                   Category<SortIcon col="category" />
                 </th>
-                <th className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("dateProcured")}>
+                <th className="text-left font-semibold text-muted-foreground px-4 py-3 cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("dateProcured")}>
                   Procured<SortIcon col="dateProcured" />
                 </th>
-                <th className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap">Qty Procured</th>
-                <th className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("currentStock")}>
+                <th className="text-left font-semibold text-muted-foreground px-4 py-3">Qty Procured</th>
+                <th className="text-left font-semibold text-muted-foreground px-4 py-3 cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("currentStock")}>
                   Current Stock<SortIcon col="currentStock" />
                 </th>
-                <th className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap">Reorder Level</th>
-                <th className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap">Last Replenished</th>
-                <th className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("vendor")}>
+                <th className="text-left font-semibold text-muted-foreground px-4 py-3">Reorder Level</th>
+                <th className="text-left font-semibold text-muted-foreground px-4 py-3">Last Replenished</th>
+                <th className="text-left font-semibold text-muted-foreground px-4 py-3 cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("vendor")}>
                   Vendor<SortIcon col="vendor" />
                 </th>
-                <th className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap">Status</th>
-                <th className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap">Actions</th>
+                <th className="text-left font-semibold text-muted-foreground px-4 py-3">Status</th>
+                <th className="text-left font-semibold text-muted-foreground px-4 py-3">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -377,11 +377,11 @@ export default function Inventory() {
                 const { label, cls } = stockLevel(item);
                 return (
                   <tr key={item.id} className={`border-b border-border/50 hover:bg-gray-50 transition-colors ${item.currentStock <= item.reorderLevel ? "bg-orange-50/30" : ""}`}>
-                    <td className="px-4 py-3">
+                    <td data-label="Item Name" className="px-4 py-3">
                       <div className="font-medium text-secondary">{item.name}</div>
                       {item.remarks && <div className="text-xs text-muted-foreground mt-0.5">{item.remarks}</div>}
                     </td>
-                    <td className="px-4 py-3">
+                    <td data-label="Course / Level" className="px-4 py-3">
                       {item.courseName ? (
                         <div className="flex flex-col gap-0.5">
                           <span className="text-xs font-medium text-primary">{item.courseName}</span>
@@ -391,15 +391,15 @@ export default function Inventory() {
                         <span className="text-xs text-muted-foreground/50">—</span>
                       )}
                     </td>
-                    <td className="px-4 py-3"><span className="text-xs px-2 py-0.5 bg-primary/10 text-primary rounded-md font-medium">{item.category}</span></td>
-                    <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">{item.dateProcured}</td>
-                    <td className="px-4 py-3 text-xs font-medium text-center">{item.quantityProcured}</td>
-                    <td className="px-4 py-3"><div className="text-sm font-bold text-secondary text-center">{item.currentStock}</div></td>
-                    <td className="px-4 py-3 text-xs text-muted-foreground text-center">{item.reorderLevel}</td>
-                    <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">{item.lastReplenishment}</td>
-                    <td className="px-4 py-3 text-xs text-muted-foreground">{item.vendor}</td>
-                    <td className="px-4 py-3"><span className={`text-xs px-2 py-0.5 rounded-full font-medium ${cls}`}>{label}</span></td>
-                    <td className="px-4 py-3">
+                    <td data-label="Category" className="px-4 py-3"><span className="text-xs px-2 py-0.5 bg-primary/10 text-primary rounded-md font-medium">{item.category}</span></td>
+                    <td data-label="Procured" className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">{item.dateProcured}</td>
+                    <td data-label="Qty Procured" className="px-4 py-3 text-xs font-medium text-center">{item.quantityProcured}</td>
+                    <td data-label="Current Stock" className="px-4 py-3"><div className="text-sm font-bold text-secondary text-center">{item.currentStock}</div></td>
+                    <td data-label="Reorder Level" className="px-4 py-3 text-xs text-muted-foreground text-center">{item.reorderLevel}</td>
+                    <td data-label="Last Replenished" className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">{item.lastReplenishment}</td>
+                    <td data-label="Vendor" className="px-4 py-3 text-xs text-muted-foreground">{item.vendor}</td>
+                    <td data-label="Status" className="px-4 py-3"><span className={`text-xs px-2 py-0.5 rounded-full font-medium ${cls}`}>{label}</span></td>
+                    <td data-label="Actions" className="px-4 py-3">
                       <div className="flex gap-1.5">
                         <button onClick={() => { setReplenishItem(item); setReplenishQty(10); }} title="Replenish" className="w-7 h-7 rounded-lg bg-green-50 text-green-600 hover:bg-green-100 flex items-center justify-center transition-colors">
                           <RefreshCw className="w-3.5 h-3.5" />

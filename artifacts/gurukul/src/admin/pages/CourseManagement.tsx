@@ -426,7 +426,7 @@ function LevelAccordion({
                       <span className="text-[11px] font-semibold text-amber-800">{group.label}</span>
                       <span className="text-[10px] text-amber-600 ml-auto">{group.students.length} student{group.students.length !== 1 ? "s" : ""}</span>
                     </div>
-                    <table className="w-full text-xs">
+                    <div className="fit-table-wrap"><table className="fit-table w-full text-xs">
                       <thead className="bg-gray-50">
                         <tr>
                           {["Code", "Name", "Parent Contact", "Section"].map(h => (
@@ -437,9 +437,9 @@ function LevelAccordion({
                       <tbody className="divide-y divide-border">
                         {group.students.map(s => (
                           <tr key={s.studentId} className="hover:bg-gray-50 align-top">
-                            <td className="px-3 py-2 font-mono whitespace-nowrap text-muted-foreground">{s.studentCode}</td>
-                            <td className="px-3 py-2 font-semibold text-secondary">{s.studentName}</td>
-                            <td className="px-3 py-2">
+                            <td data-label="Code" className="px-3 py-2 font-mono whitespace-nowrap text-muted-foreground">{s.studentCode}</td>
+                            <td data-label="Name" className="px-3 py-2 font-semibold text-secondary">{s.studentName}</td>
+                            <td data-label="Parent Contact" className="px-3 py-2">
                               <div className="space-y-1">
                                 {(s.motherName || s.motherPhone || s.motherEmail) && (
                                   <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -462,7 +462,7 @@ function LevelAccordion({
                                 )}
                               </div>
                             </td>
-                            <td className="px-3 py-2">
+                            <td data-label="Section" className="px-3 py-2">
                               {canAssignStudentSection ? (
                                 <select
                                   value={s.sectionId ?? ""}
@@ -482,7 +482,7 @@ function LevelAccordion({
                           </tr>
                         ))}
                       </tbody>
-                    </table>
+                    </table></div>
                   </div>
                 ))}
               </div>
@@ -1200,7 +1200,7 @@ export default function CourseManagement() {
         <div className="space-y-4">
             {/* Course header */}
             <div className="bg-white rounded-xl shadow-sm border border-border p-5">
-              <div className="flex items-start justify-between gap-3">
+              <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-center gap-3">
                   <span className="text-4xl">{selectedCourse.icon}</span>
                   <div>
@@ -1223,7 +1223,7 @@ export default function CourseManagement() {
                   </div>
                 </div>
                 {isAdmin && (
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Button
                       variant="outline"
                       size="sm"

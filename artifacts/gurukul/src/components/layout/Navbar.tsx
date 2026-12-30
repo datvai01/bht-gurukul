@@ -129,9 +129,6 @@ export function Navbar() {
                 Register Now
               </Link>
             </nav>
-            <div className="absolute bottom-10 left-0 right-0 flex justify-center opacity-15 pointer-events-none">
-               <img src={`${import.meta.env.BASE_URL}images/lotus-motif.png`} alt="" className="w-48 h-48 opacity-20" />
-            </div>
           </motion.div>
         )}
       </AnimatePresence>

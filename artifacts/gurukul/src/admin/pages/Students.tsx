@@ -8,9 +8,9 @@ import { addAll, allSelected, hiddenCount } from "../components/email/selection"
 import { usePortalSettings } from "../contexts/PortalSettingsContext";
 import {
   Search, Download, ChevronUp, ChevronDown, Filter, Loader2,
-  X, Plus, Trash2, UserPlus, BookOpen, GraduationCap,
+  X, Plus, Trash2, UserPlus, BookOpen,
   Pencil, ChevronLeft, ChevronRight, UserX, UserCheck, AlertTriangle,
-  Phone, Mail, CreditCard, Receipt, GitMerge,
+  Phone, Mail, CreditCard, Receipt,
 } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -18,7 +18,7 @@ import { toast } from "sonner";
 import { useAuth } from "../AuthContext";
 import { canAccess } from "../rbac";
 import { TimingConflictNotice } from "@/components/registration/TimingConflictNotice";
-import { errorMessage, showError, showLoadError } from "@/lib/errors";
+import { errorMessage, showError } from "@/lib/errors";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -109,103 +109,6 @@ const isHistoricalEnrollment = (enrollment: Enrollment) =>
   ["withdrawn", "completed"].includes(enrollment.enrollStatus.trim().toLowerCase());
 const currentEnrollments = (student: Student) =>
   student.enrollments.filter(e => !isHistoricalEnrollment(e));
-
-type DupGroup = {
-  studentCode:    string;
-  studentId:      number;
-  name:           string;
-  grade:          string | null;
-  memberId:       number | null;
-  memberName:     string | null;
-  curriculumYear: string | null;
-  enrollCount:    number;
-};
-
-function DuplicatesModal({
-  groups, loading, mergingGroup, onMerge, onClose,
-}: {
-  groups: DupGroup[][];
-  loading: boolean;
-  mergingGroup: string | null;
-  onMerge: (canonicalCode: string, duplicateCodes: string[]) => void;
-  onClose: () => void;
-}) {
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      <div className="absolute inset-0 bg-black/50" onClick={onClose} />
-      <div className="relative bg-white rounded-2xl shadow-2xl w-full max-w-2xl mx-4 border border-border flex flex-col max-h-[80vh]">
-        <div className="flex items-center justify-between p-5 border-b border-border shrink-0">
-          <div>
-            <h3 className="text-base font-bold text-secondary">Duplicate Student Records</h3>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              {loading ? "Scanning…" : groups.length === 0
-                ? "No duplicates found — all student profiles are unique."
-                : `${groups.length} duplicate group${groups.length !== 1 ? "s" : ""} detected`}
-            </p>
-          </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-gray-100 text-muted-foreground">
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-        <div className="overflow-y-auto flex-1 p-4 space-y-3">
-          {loading && (
-            <div className="flex justify-center py-12">
-              <Loader2 className="w-6 h-6 animate-spin text-primary" />
-            </div>
-          )}
-          {!loading && groups.length === 0 && (
-            <div className="text-center py-12 text-muted-foreground text-sm">
-              <GraduationCap className="w-10 h-10 mx-auto mb-3 opacity-30" />
-              No duplicate student profiles detected.
-            </div>
-          )}
-          {groups.map((group, gi) => {
-            const canonical = group[0];
-            const dupCodes = group.slice(1).map(d => d.studentCode);
-            const isMerging = mergingGroup === canonical.studentCode;
-            return (
-              <div key={gi} className="border border-amber-200 bg-amber-50 rounded-xl p-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex-1 min-w-0">
-                    <div className="font-semibold text-secondary text-sm">{canonical.name}</div>
-                    <div className="text-xs text-muted-foreground mt-0.5">
-                      {canonical.grade && <span className="mr-3">{canonical.grade}</span>}
-                      {canonical.memberName && <span>Member: {canonical.memberName}</span>}
-                    </div>
-                    <div className="mt-2 space-y-1">
-                      {group.map((s, si) => (
-                        <div key={s.studentCode} className="flex items-center gap-2 text-xs flex-wrap">
-                          <span className={`font-mono px-1.5 py-0.5 rounded text-[11px] font-medium ${si === 0 ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
-                            {s.studentCode}
-                          </span>
-                          <span className="text-muted-foreground">{s.curriculumYear ?? "—"}</span>
-                          <span className="text-muted-foreground">{s.enrollCount} course{s.enrollCount !== 1 ? "s" : ""}</span>
-                          {si === 0 && <span className="text-green-700 font-medium">← keep this record</span>}
-                          {si > 0  && <span className="text-red-600">← merge into {canonical.studentCode}</span>}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-                  <button
-                    onClick={() => onMerge(canonical.studentCode, dupCodes)}
-                    disabled={isMerging}
-                    className="shrink-0 flex items-center gap-1.5 px-3 py-1.5 bg-primary text-white rounded-lg text-xs font-medium hover:bg-primary/90 disabled:opacity-60 transition-colors"
-                  >
-                    {isMerging ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <GitMerge className="w-3.5 h-3.5" />}
-                    {isMerging ? "Merging…" : "Merge"}
-                  </button>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-        <div className="p-4 border-t border-border flex justify-end shrink-0">
-          <Button variant="outline" size="sm" onClick={onClose}>Close</Button>
-        </div>
-      </div>
-    </div>
-  );
-}
 
 function groupRows(raw: RawRow[]): Student[] {
   const map = new Map<string, Student>();
@@ -1379,7 +1282,7 @@ type SortKey = "id" | "name" | "grade" | "primaryCourse" | "totalPaid" | "worstP
 export default function Students() {
   const { user } = useAuth();
   const canRegister = user ? canAccess(user.role, "registration") : false;
-  // Deleting, merging, linking old records and bulk email are for admins (lib/admin-access.ts).
+  // Deleting and bulk email are for admins (lib/admin-access.ts).
   const isAdmin = user?.role === "admin";
   // Email goes out only with an admin or super admin session (checked again on the server).
   const [emailStudentIds, setEmailStudentIds] = useState<number[] | null>(null);
@@ -1420,17 +1323,8 @@ export default function Students() {
   const [confirmInactive, setConfirmInactive] = useState(false);
   const [confirmActive,   setConfirmActive]   = useState(false);
   const [actionLoading,   setActionLoading]   = useState(false);
-  // ── unlinked member banner
-  const [unlinkedCount,   setUnlinkedCount]   = useState(0);
-  const [backfilling,     setBackfilling]     = useState(false);
 
   const tableRef = useRef<HTMLDivElement>(null);
-
-  // ── duplicate detection
-  const [showDuplicates, setShowDuplicates] = useState(false);
-  const [dupGroups,      setDupGroups]      = useState<DupGroup[][]>([]);
-  const [dupLoading,     setDupLoading]     = useState(false);
-  const [mergingGroup,   setMergingGroup]   = useState<string | null>(null);
 
   const loadStudents = useCallback(() => {
     setLoading(true);
@@ -1441,46 +1335,7 @@ export default function Students() {
       .finally(() => setLoading(false));
   }, []);
 
-  const loadUnlinkedCount = useCallback(() => {
-    if (!isAdmin) return;
-    adminApi.students.unlinkedCount().then(r => setUnlinkedCount(r.unlinkedCount ?? 0)).catch(err => showLoadError(err, "The number of students without a member could not be loaded."));
-  }, [isAdmin]);
-
-  async function runBackfill() {
-    setBackfilling(true);
-    try {
-      const res = await adminApi.backfill.linkMembers();
-      toast.success(`${res.totalStudentsFixed} student(s) linked to member records.`);
-      loadStudents();
-      loadUnlinkedCount();
-    } catch (err) {
-      showError(err, "The students could not be linked to members.");
-    } finally {
-      setBackfilling(false);
-    }
-  }
-
-  async function loadDuplicates() {
-    setDupLoading(true);
-    try {
-      const data = await adminApi.students.duplicates();
-      setDupGroups(data as DupGroup[][]);
-    } catch (err) { showLoadError(err, "The check for duplicate students could not be completed."); }
-    finally { setDupLoading(false); }
-  }
-
-  async function handleMerge(canonicalCode: string, duplicateCodes: string[]) {
-    setMergingGroup(canonicalCode);
-    try {
-      const result = await adminApi.students.merge({ canonicalCode, duplicateCodes });
-      toast.success(`Merged ${result.merged} duplicate record${result.merged !== 1 ? "s" : ""} into ${canonicalCode}`);
-      await loadDuplicates();
-      loadStudents();
-    } catch (err) { showError(err, "The duplicate students could not be merged."); }
-    finally { setMergingGroup(null); }
-  }
-
-  useEffect(() => { loadStudents(); loadUnlinkedCount(); }, [loadStudents, loadUnlinkedCount]);
+  useEffect(() => { loadStudents(); }, [loadStudents]);
 
   // Keep paymentDrawer in sync with fresh data after a payment update
   useEffect(() => {
@@ -1655,29 +1510,6 @@ export default function Students() {
             </Button>
           )}
           {isAdmin && (
-            <>
-              <Button
-                variant="outline" size="sm"
-                onClick={() => { setShowDuplicates(true); loadDuplicates(); }}
-                className="gap-1.5 rounded-xl text-xs h-9 text-amber-700 border-amber-300 hover:bg-amber-50"
-              >
-                <GitMerge className="w-3.5 h-3.5" /> Find Duplicates
-              </Button>
-              {unlinkedCount > 0 && (
-                <Button
-                  variant="outline" size="sm"
-                  onClick={runBackfill}
-                  disabled={backfilling}
-                  title={`${unlinkedCount} students are not linked to a temple member record`}
-                  className="gap-1.5 rounded-xl text-xs h-9 text-amber-700 border-amber-300 hover:bg-amber-50"
-                >
-                  {backfilling ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <AlertTriangle className="w-3.5 h-3.5" />}
-                  {backfilling ? "Linking…" : `Link ${unlinkedCount} unlinked`}
-                </Button>
-              )}
-            </>
-          )}
-          {isAdmin && (
             <Button
               variant="outline" size="sm"
               onClick={openSendEmail}
@@ -1850,8 +1682,8 @@ export default function Students() {
 
       {/* ── Table ── */}
       <div className="bg-white rounded-2xl border border-border overflow-hidden flex flex-col flex-1 min-h-0">
-        <div ref={tableRef} className="overflow-auto flex-1 min-h-[320px]">
-          <table className="w-full min-w-[1050px] text-xs border-collapse">
+        <div ref={tableRef} className="fit-table-wrap flex-1 min-h-[320px]">
+          <table className="fit-table fit-table-wide w-full text-xs border-collapse">
             <thead className="sticky top-0 z-10 bg-gray-50 border-b border-border shadow-sm">
               <tr>
                 {/* Checkbox */}
@@ -1877,7 +1709,7 @@ export default function Students() {
                 ].map((col) => (
                   <th
                     key={col.label || "actions"}
-                    className={`text-left font-semibold text-muted-foreground px-3 py-2.5 whitespace-nowrap select-none ${col.w} ${!col.noSort && col.key ? "cursor-pointer hover:text-secondary transition-colors" : ""}`}
+                    className={`text-left font-semibold text-muted-foreground px-3 py-2.5 select-none ${col.w} ${!col.noSort && col.key ? "cursor-pointer hover:text-secondary transition-colors" : ""}`}
                     onClick={() => !col.noSort && col.key && toggleSort(col.key as SortKey)}
                   >
                     {col.label}
@@ -1914,13 +1746,13 @@ export default function Students() {
                   key={s.id}
                   className={`border-b border-border/50 transition-colors ${selected.has(s.id) ? "bg-primary/5" : "hover:bg-gray-50"} ${!s.isActive ? "opacity-60" : ""}`}
                 >
-                  <td className="px-3 py-2">
+                  <td data-label="Select" className="px-3 py-2">
                     <input type="checkbox" checked={selected.has(s.id)} onChange={() => toggleSelect(s.id)} className="rounded" />
                   </td>
-                  <td className="px-3 py-2 font-mono text-[11px] text-muted-foreground whitespace-nowrap">{s.id}</td>
-                  <td className="px-3 py-2 font-medium text-secondary whitespace-nowrap max-w-[140px] truncate" title={s.name}>{s.name}</td>
-                  <td className="px-3 py-2 text-muted-foreground">{s.grade || "—"}</td>
-                  <td className="px-3 py-2">
+                  <td data-label="ID" className="px-3 py-2 font-mono text-[11px] text-muted-foreground whitespace-nowrap">{s.id}</td>
+                  <td data-label="Name" className="px-3 py-2 font-medium text-secondary">{s.name}</td>
+                  <td data-label="Grade" className="px-3 py-2 text-muted-foreground">{s.grade || "—"}</td>
+                  <td data-label="Courses" className="px-3 py-2">
                     {currentEnrollments(s).length === 0
                       ? <span className="text-muted-foreground">—</span>
                       : <div className="flex flex-col gap-1">
@@ -1936,7 +1768,7 @@ export default function Students() {
                         </div>
                     }
                   </td>
-                  <td className="px-3 py-2">
+                  <td data-label="Parent Contact" className="px-3 py-2">
                     <div className="space-y-0.5">
                       {(s.motherName || s.motherPhone || s.motherEmail) && (
                         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px]">
@@ -1957,7 +1789,7 @@ export default function Students() {
                       )}
                     </div>
                   </td>
-                  <td
+                  <td data-label="Payment"
                     className="px-3 py-2 cursor-pointer group"
                     title="Click to view payment details"
                     onClick={() => setPaymentDrawer(s)}
@@ -1970,7 +1802,7 @@ export default function Students() {
                       <CreditCard className="w-3 h-3 text-muted-foreground/50 group-hover:text-primary transition-colors shrink-0" />
                     </div>
                   </td>
-                  <td className="px-3 py-2">
+                  <td data-label="Membership Fee" className="px-3 py-2">
                     {s.memFeeStatus
                       ? <span className={`px-2 py-0.5 rounded-full font-medium text-[11px] ${s.memFeeStatus === "Paid" ? "bg-emerald-100 text-emerald-700" : s.memFeeStatus === "Overdue" ? "bg-red-100 text-red-700" : "bg-amber-100 text-amber-700"}`}>
                           {s.memFeeStatus}
@@ -1978,12 +1810,12 @@ export default function Students() {
                       : <span className="text-muted-foreground/40 text-[11px]">—</span>
                     }
                   </td>
-                  <td className="px-3 py-2">
+                  <td data-label="Status" className="px-3 py-2">
                     <span className={`px-2 py-0.5 rounded-full text-[11px] font-medium ${s.isActive ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-500"}`}>
                       {s.isActive ? "Active" : "Inactive"}
                     </span>
                   </td>
-                  <td className="px-3 py-2">
+                  <td data-label="Actions" className="px-3 py-2">
                     <div className="flex items-center gap-1">
                       <button
                         title="Edit student"
@@ -2124,19 +1956,6 @@ export default function Students() {
             loadStudents();
             // keep the drawer open but the student reference will be stale until rawStudents updates
           }}
-        />
-      )}
-
-      {showDuplicates && (
-        <DuplicatesModal
-          groups={dupGroups.map(group => group.map(item => {
-            const student = rawStudents.find(candidate => candidate.id === item.studentCode);
-            return { ...item, enrollCount: student ? currentEnrollments(student).length : 0 };
-          }))}
-          loading={dupLoading}
-          mergingGroup={mergingGroup}
-          onMerge={handleMerge}
-          onClose={() => setShowDuplicates(false)}
         />
       )}
     </div>

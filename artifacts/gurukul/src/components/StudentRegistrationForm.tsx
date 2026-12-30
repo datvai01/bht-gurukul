@@ -1,3 +1,4 @@
+import { templeToday } from "@/lib/temple-date";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { adminApi, type CurrentRegistrationSummary, type RegistrationBalance } from "@/lib/adminApi";
 import { membershipEndYear, membershipExpiryLabel, membershipStatus, PERMANENT_MEMBERSHIP_YEAR, templeYear } from "@/lib/membership";
@@ -29,17 +30,6 @@ import { apiFetch, errorMessage, failureFrom, showError, showLoadError } from "@
 const MAX_AGE = 22;
 // Students must be at least 6 on the administrator-configured Session Start Date.
 const MIN_AGE = 6;
-
-function templeToday(): string {
-  const parts = new Intl.DateTimeFormat("en-US", {
-    timeZone: "America/New_York",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).formatToParts(new Date());
-  const value = (type: string) => parts.find(part => part.type === type)!.value;
-  return `${value("year")}-${value("month")}-${value("day")}`;
-}
 
 function dateYearsBefore(reference: string, years: number): string {
   const [year, month, day] = reference.split("-").map(Number);
@@ -572,7 +562,14 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
 
   useEffect(() => {
     adminApi.students.meta()
-      .then((d) => setMeta(d as Meta))
+      .then((d) => {
+        const loaded = d as Meta;
+        setMeta(loaded);
+        // "Enroll in Hindi" on the Courses page opens /register?course=<id> with that course chosen.
+        const wanted = adminMode ? 0 : Number(new URLSearchParams(window.location.search).get("course"));
+        const course = loaded.courses.find(item => item.id === wanted && item.fee != null);
+        if (course) setEnrollments(prev => prev.length === 1 && !prev[0].courseId ? [{ ...prev[0], courseId: course.id }] : prev);
+      })
       .catch(err => showLoadError(err, "The list of courses could not be loaded."))
       .finally(() => setLoading(false));
   }, []);

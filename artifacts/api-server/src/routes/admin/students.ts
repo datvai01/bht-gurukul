@@ -15,7 +15,7 @@ import {
   auditLogsTable,
   adminTasksTable,
 } from "@workspace/db/schema";
-import { eq, asc, desc, and, sql, inArray, isNull, count } from "drizzle-orm";
+import { eq, asc, desc, and, sql, inArray, isNull } from "drizzle-orm";
 import { writeAudit } from "../../lib/audit";
 import { isCompleteAddress } from "../../lib/address";
 import { membershipStatus, templeDate, templeYear } from "../../lib/membership";
@@ -36,7 +36,7 @@ import {
   verifyVerifiedMemberContextToken,
   type PrimaryMemberRole,
 } from "../../lib/member-context";
-import { getVerifiedAdmin, getVerifiedOfficeStaff, isSameOriginRequest, type VerifiedOfficeStaff } from "../../lib/admin-session";
+import { getVerifiedOfficeStaff, isSameOriginRequest, type VerifiedOfficeStaff } from "../../lib/admin-session";
 import {
   getVerifiedPublicIdentity,
   setPublicMemberAccessCookie,
@@ -143,13 +143,6 @@ async function requireOfficeStaff(req: Request, res: Response): Promise<boolean>
     return false;
   }
   res.status(401).json({ error: ADMIN_SIGN_IN });
-  return false;
-}
-
-// Merging duplicates and linking old records change many families at once, so they need an admin.
-async function requireAdmin(req: Request, res: Response): Promise<boolean> {
-  if (await getVerifiedAdmin(req)) return true;
-  res.status(403).json({ error: "Only an administrator can do this." });
   return false;
 }
 
@@ -357,20 +350,6 @@ router.get("/meta", async (req, res) => {
     res.json({ courses });
   } catch (err) {
     sendFailure(req, res, err, "The courses and levels could not be loaded.");
-  }
-});
-
-// GET /api/admin/students/unlinked-count — how many students have no member record
-router.get("/unlinked-count", async (req, res) => {
-  if (!await requireAdmin(req, res)) return;
-  try {
-    const [{ value }] = await db
-      .select({ value: count() })
-      .from(studentsTable)
-      .where(isNull(studentsTable.memberId));
-    res.json({ unlinkedCount: Number(value) });
-  } catch (err) {
-    sendFailure(req, res, err, "The number of students without a member could not be loaded.");
   }
 });
 
@@ -941,7 +920,7 @@ router.post("/", async (req, res) => {
         });
       }
       if (err.message === "ambiguous-student-match") {
-        return res.status(409).json({ error: "This student is on file more than once, with the same parent, name and date of birth. The Gurukul office needs to merge the duplicate records first." });
+        return res.status(409).json({ error: "This student is on file more than once, with the same parent, name and date of birth. The Gurukul office needs to remove the extra record first." });
       }
       return res.status(err.statusCode).json({ error: err.message, code: err.code });
     }
@@ -985,86 +964,6 @@ router.patch("/bulk/status", async (req, res) => {
     res.json({ success: true, updated: codes.length });
   } catch (err) {
     sendFailure(req, res, err, "The students' status could not be changed.");
-  }
-});
-
-// GET /api/admin/students/duplicates — find duplicate student profiles under same member
-router.get("/duplicates", async (req, res) => {
-  if (!await requireAdmin(req, res)) return;
-  try {
-    const rows = await db
-      .select({
-        studentCode:    studentsTable.studentCode,
-        studentId:      studentsTable.id,
-        name:           studentsTable.name,
-        grade:          studentsTable.grade,
-        memberId:       studentsTable.memberId,
-        memberName:     membersTable.name,
-        curriculumYear: studentsTable.curriculumYear,
-        enrollCount:    count(enrollmentsTable.id),
-      })
-      .from(studentsTable)
-      .leftJoin(membersTable,     eq(membersTable.id,      studentsTable.memberId))
-      .leftJoin(enrollmentsTable, eq(enrollmentsTable.studentId, studentsTable.id))
-      .groupBy(studentsTable.id, membersTable.id)
-      .orderBy(asc(studentsTable.memberId), asc(studentsTable.name));
-
-    const groups = new Map<string, typeof rows>();
-    for (const r of rows) {
-      const key = `${r.memberId ?? ""}|${r.name.toLowerCase().trim()}|${(r.grade || "").toLowerCase().trim()}`;
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key)!.push(r);
-    }
-
-    const duplicates = Array.from(groups.values()).filter(g => g.length > 1);
-    res.json(duplicates);
-  } catch (err) {
-    sendFailure(req, res, err, "The check for duplicate students could not be completed.");
-  }
-});
-
-// POST /api/admin/students/merge — merge duplicate student records into one canonical record
-router.post("/merge", async (req, res) => {
-  if (!await requireAdmin(req, res)) return;
-  try {
-    const { canonicalCode, duplicateCodes } = req.body as { canonicalCode: string; duplicateCodes: string[] };
-    if (!canonicalCode || !Array.isArray(duplicateCodes) || duplicateCodes.length === 0) {
-      return res.status(400).json({ error: "Choose which student record to keep and which ones to merge into it." });
-    }
-
-    const [canonical] = await db
-      .select({ id: studentsTable.id })
-      .from(studentsTable)
-      .where(eq(studentsTable.studentCode, canonicalCode));
-    if (!canonical) return sendGone(res, "student");
-
-    const duplicates = await db
-      .select({ id: studentsTable.id })
-      .from(studentsTable)
-      .where(inArray(studentsTable.studentCode, duplicateCodes));
-
-    const dupIds = duplicates.map(d => d.id);
-    if (dupIds.length > 0) {
-      await db
-        .update(enrollmentsTable)
-        .set({ studentId: canonical.id })
-        .where(inArray(enrollmentsTable.studentId, dupIds));
-      await db
-        .delete(studentsTable)
-        .where(inArray(studentsTable.studentCode, duplicateCodes));
-    }
-
-    await writeAudit(req, {
-      moduleName: "Student Management",
-      actionType: "Edit",
-      entityName: `Merge duplicates → ${canonicalCode}`,
-      entityId:   canonicalCode,
-      newValue:   { merged: duplicateCodes },
-    });
-
-    res.json({ success: true, merged: duplicateCodes.length });
-  } catch (err) {
-    sendFailure(req, res, err, "The duplicate students could not be merged.");
   }
 });
 
@@ -1404,7 +1303,7 @@ router.post("/check-duplicate", async (req, res): Promise<void> => {
       eq(studentsTable.dob, dob.trim()),
     )).limit(2);
     if (matches.length > 1) {
-      res.status(409).json({ error: "This student is on file more than once, with the same parent, name and date of birth. The Gurukul office needs to merge the duplicate records first." });
+      res.status(409).json({ error: "This student is on file more than once, with the same parent, name and date of birth. The Gurukul office needs to remove the extra record first." });
       return;
     }
     const admin = await getVerifiedOfficeStaff(req);

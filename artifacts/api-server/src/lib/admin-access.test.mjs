@@ -21,7 +21,7 @@ test("unusual spellings of a path never match a more generous rule", () => {
   ]) assert.deepEqual([...accessFor(method, path)], admins, `${method} ${path}`);
 });
 
-test("operations managers run students and members, but not deletes, merges, bulk changes or email", () => {
+test("operations managers run students and members, but not deletes, bulk changes or email", () => {
   const office = [...admins, "operations_manager"];
   for (const [method, path] of [
     ["GET", "/members"], ["GET", "/members/5"], ["POST", "/members"], ["PUT", "/members/5"], ["PATCH", "/members/5/validate"],

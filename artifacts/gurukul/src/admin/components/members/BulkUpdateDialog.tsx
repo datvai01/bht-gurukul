@@ -86,15 +86,15 @@ export function BulkUpdateDialog({ selectedIds, onClose, onApplied }: Props) {
   const columns = (title: string, list: BulkGuide["members"]) => (
     <div>
       <p className="mb-1 font-semibold text-secondary">{title}</p>
-      <div className="overflow-x-auto rounded-lg border border-border">
-        <table className="w-full min-w-[560px] text-xs">
+      <div className="fit-table-wrap rounded-lg border border-border">
+        <table className="fit-table w-full text-xs">
           <thead className="bg-gray-50 text-left text-muted-foreground"><tr>{["Column", "Required", "What to enter", "Example"].map(h => <th key={h} className="px-2.5 py-1.5 font-semibold">{h}</th>)}</tr></thead>
           <tbody>{list.map(column => (
             <tr key={column.header} className="border-t border-border align-top">
-              <td className="whitespace-nowrap px-2.5 py-1.5 font-medium text-secondary">{column.header}</td>
-              <td className={`px-2.5 py-1.5 ${column.required ? "font-semibold text-red-700" : "text-muted-foreground"}`}>{column.required ? "Required" : "Optional"}</td>
-              <td className="px-2.5 py-1.5 text-secondary">{column.guide}</td>
-              <td className="whitespace-nowrap px-2.5 py-1.5 text-muted-foreground">{column.example}</td>
+              <td data-label="Column" className="whitespace-nowrap px-2.5 py-1.5 font-medium text-secondary">{column.header}</td>
+              <td data-label="Required" className={`px-2.5 py-1.5 ${column.required ? "font-semibold text-red-700" : "text-muted-foreground"}`}>{column.required ? "Required" : "Optional"}</td>
+              <td data-label="What to enter" className="px-2.5 py-1.5 text-secondary">{column.guide}</td>
+              <td data-label="Example" className="whitespace-nowrap px-2.5 py-1.5 text-muted-foreground">{column.example}</td>
             </tr>
           ))}</tbody>
         </table>

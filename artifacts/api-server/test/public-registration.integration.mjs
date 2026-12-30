@@ -1292,13 +1292,6 @@ test("student edit, status, bulk status, payment/fee/section endpoints enforce v
   assert.equal(sectionChange.status, 200, JSON.stringify(sectionChange.body));
   assert.equal((await q("SELECT section_id FROM enrollments WHERE id = $1", [fixtures.newEnrollmentId]))[0].section_id, fixtures.courses.A.sectionB);
 
-  // Duplicates listing and unlinked count are available to admins.
-  assert.equal((await anonymous("GET", "/api/admin/students/duplicates")).status, 401);
-  assert.equal((await admin("GET", "/api/admin/students/duplicates")).status, 200);
-  assert.equal((await anonymous("GET", "/api/admin/students/unlinked-count")).status, 401);
-  const unlinked = await admin("GET", "/api/admin/students/unlinked-count");
-  assert.equal(unlinked.status, 200);
-  assert.equal(typeof unlinked.body.unlinkedCount, "number");
   const meta = await anonymous("GET", "/api/admin/students/meta");
   assert.equal(meta.status, 200);
   assert.ok(Array.isArray(meta.body.courses));

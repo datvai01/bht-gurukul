@@ -123,7 +123,7 @@ export async function getVerifiedAdmin(req: Request): Promise<VerifiedAdmin | nu
   return { id: account.id, name: account.name, role: account.role };
 }
 
-/** For everyday work on students and members. Deleting, merging, bulk changes and email need getVerifiedAdmin. */
+/** For everyday work on students and members. Deleting, bulk changes and email need getVerifiedAdmin. */
 export async function getVerifiedOfficeStaff(req: Request): Promise<VerifiedOfficeStaff | null> {
   const account = await activeAccount(req);
   if (!account || (account.role !== "admin" && account.role !== "super_admin" && account.role !== "operations_manager")) return null;

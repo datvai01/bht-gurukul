@@ -43,7 +43,7 @@ const STAFF_RULES: readonly Rule[] = [
   ["GET", /^\/dashboard\/(summary|stats)$/, OFFICE],
   ["GET", /^\/(announcements|events|courses)$/, ALL_STAFF],
 
-  // Student and Member Management for the office. Deleting, merging duplicates, linking old records,
+  // Student and Member Management for the office. Deleting,
   // bulk Excel updates and bulk email are not listed, so they stay with admins.
   ["GET", /^\/(students|members|members\/\d+|membership-tiers)$/, OFFICE],
   ["POST", /^\/members(\/\d+\/membership-payment)?$/, OFFICE],

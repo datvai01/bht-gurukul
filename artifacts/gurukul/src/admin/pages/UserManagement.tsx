@@ -631,29 +631,29 @@ export default function UserManagement() {
           </div>
         ) : (
           <>
-          <div ref={tableRef} className="overflow-auto max-h-[560px]">
-            <table className="w-full text-sm">
+          <div ref={tableRef} className="fit-table-wrap max-h-[560px]">
+            <table className="fit-table fit-table-wide w-full text-sm">
               <thead className="bg-gray-50 border-b border-border sticky top-0 z-10">
                 <tr>
-                  <th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wide whitespace-nowrap cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("name")}>
+                  <th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wide cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("name")}>
                     Name<SortIcon col="name" />
                   </th>
-                  <th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wide whitespace-nowrap cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("role")}>
+                  <th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wide cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("role")}>
                     Role<SortIcon col="role" />
                   </th>
-                  <th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wide whitespace-nowrap">
+                  <th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wide">
                     Phone / Username
                   </th>
-                  <th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wide whitespace-nowrap cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("status")}>
+                  <th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wide cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("status")}>
                     Status<SortIcon col="status" />
                   </th>
-                  <th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wide whitespace-nowrap cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("lastLoginAt")}>
+                  <th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wide cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("lastLoginAt")}>
                     Last Login<SortIcon col="lastLoginAt" />
                   </th>
-                  <th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wide whitespace-nowrap">
+                  <th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wide">
                     Created By
                   </th>
-                  <th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wide whitespace-nowrap">
+                  <th className="px-5 py-3 text-left text-xs font-semibold text-muted-foreground uppercase tracking-wide">
                     Actions
                   </th>
                 </tr>
@@ -667,7 +667,7 @@ export default function UserManagement() {
                   return (
                     <tr key={a.id} className={`hover:bg-gray-50 ${a.status === "inactive" ? "opacity-60" : ""}`}>
                       {/* Name */}
-                      <td className="px-5 py-4">
+                      <td data-label="Name" className="px-5 py-4">
                         <div className="flex items-center gap-3">
                           <Initials name={a.name} />
                           <div>
@@ -681,7 +681,7 @@ export default function UserManagement() {
                       </td>
 
                       {/* Role */}
-                      <td className="px-5 py-4">
+                      <td data-label="Role" className="px-5 py-4">
                         <RoleBadge role={a.role} />
                         {a.role === "course_coordinator" && a.assignedCourseName && (
                           <div className="flex items-center gap-1 mt-1 text-[11px] text-purple-600">
@@ -695,7 +695,7 @@ export default function UserManagement() {
                       </td>
 
                       {/* Phone */}
-                      <td className="px-5 py-4 text-muted-foreground">
+                      <td data-label="Phone / Username" className="px-5 py-4 text-muted-foreground">
                         <div className="flex items-center gap-1.5">
                           <Phone className="w-3.5 h-3.5" />
                           {formatPhone(a.phone)}
@@ -704,7 +704,7 @@ export default function UserManagement() {
                       </td>
 
                       {/* Status */}
-                      <td className="px-5 py-4">
+                      <td data-label="Status" className="px-5 py-4">
                         <span className={`text-xs px-2 py-1 rounded-full font-medium ${
                           a.status === "active" ? "bg-green-100 text-green-800" : "bg-gray-100 text-gray-600"
                         }`}>
@@ -713,7 +713,7 @@ export default function UserManagement() {
                       </td>
 
                       {/* Last Login */}
-                      <td className="px-5 py-4">
+                      <td data-label="Last Login" className="px-5 py-4">
                         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                           <Clock className="w-3.5 h-3.5 shrink-0" />
                           <span>{formatLastLogin(a.lastLoginAt)}</span>
@@ -726,7 +726,7 @@ export default function UserManagement() {
                       </td>
 
                       {/* Created by */}
-                      <td className="px-5 py-4 text-xs text-muted-foreground">
+                      <td data-label="Created By" className="px-5 py-4 text-xs text-muted-foreground">
                         {a.createdBy ?? "System"}
                         {a.createdAt && (
                           <div className="text-[11px] text-muted-foreground/70">
@@ -736,7 +736,7 @@ export default function UserManagement() {
                       </td>
 
                       {/* Actions */}
-                      <td className="px-5 py-4">
+                      <td data-label="Actions" className="px-5 py-4">
                         <div className="flex items-center gap-1.5 flex-wrap">
                           <button
                             onClick={() => openEdit(a)}
@@ -842,16 +842,16 @@ export default function UserManagement() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <div className="overflow-x-auto px-6 py-4">
-              <table className="w-full text-xs">
+            <div className="px-3 sm:px-6 py-4">
+              <table className="fit-table-plain w-full text-xs">
                 <thead>
                   <tr className="border-b border-border">
                     <th className="text-left py-2 pr-4 font-semibold text-muted-foreground">Module</th>
-                    <th className="text-center px-3 py-2 font-semibold text-red-700">Admin</th>
-                    <th className="text-center px-3 py-2 font-semibold text-purple-700">Course<br/>Coord.</th>
-                    <th className="text-center px-3 py-2 font-semibold text-orange-700">Ops<br/>Manager</th>
-                    <th className="text-center px-3 py-2 font-semibold text-blue-700">Teacher</th>
-                    <th className="text-center px-3 py-2 font-semibold text-green-700">Assistant</th>
+                    <th className="text-center px-1 sm:px-3 py-2 font-semibold text-red-700">Admin</th>
+                    <th className="text-center px-1 sm:px-3 py-2 font-semibold text-purple-700">Course<br/>Coord.</th>
+                    <th className="text-center px-1 sm:px-3 py-2 font-semibold text-orange-700">Ops<br/>Manager</th>
+                    <th className="text-center px-1 sm:px-3 py-2 font-semibold text-blue-700">Teacher</th>
+                    <th className="text-center px-1 sm:px-3 py-2 font-semibold text-green-700">Assistant</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border">
@@ -877,7 +877,7 @@ export default function UserManagement() {
                     <tr key={String(mod)} className="hover:bg-gray-50">
                       <td className="py-2.5 pr-4 font-medium text-secondary">{mod}</td>
                       {[admin, cc, om, teacher, asst].map((v, i) => (
-                        <td key={i} className="text-center px-3 py-2.5">
+                        <td key={i} className="text-center px-1 sm:px-3 py-2.5">
                           {v ? <span className="text-green-600 font-bold">✓</span> : <span className="text-gray-300">–</span>}
                         </td>
                       ))}
@@ -887,7 +887,7 @@ export default function UserManagement() {
               </table>
             </div>
             <div className="px-6 py-3 border-t border-border bg-gray-50">
-              <p className="text-xs text-muted-foreground">Super Admin has full access to all modules and cannot be restricted. Operations Managers can add and edit students and members and record payments; deleting, merging, bulk updates and bulk email are for admins.</p>
+              <p className="text-xs text-muted-foreground">Super Admin has full access to all modules and cannot be restricted. Operations Managers can add and edit students and members and record payments; deleting, bulk updates and bulk email are for admins.</p>
             </div>
             <div className="px-6 py-3 border-t border-border flex justify-end">
               <Button variant="outline" size="sm" onClick={() => setShowPerms(false)}>Close</Button>

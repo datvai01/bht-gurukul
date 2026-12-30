@@ -24,12 +24,7 @@ export function PageHeader({ title, description }: PageHeaderProps) {
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.6 }}
         >
-          <img 
-            src={`${import.meta.env.BASE_URL}images/lotus-motif.png`} 
-            alt="Lotus" 
-            className="w-12 h-12 mx-auto mb-6 opacity-80 filter brightness-0 invert"
-          />
-          <h1 className="text-4xl md:text-5xl lg:text-6xl font-display font-bold text-white mb-6">
+          <h1 className="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-display font-bold text-white mb-6">
             {title}
           </h1>
           {description && (

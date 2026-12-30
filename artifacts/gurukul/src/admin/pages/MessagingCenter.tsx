@@ -492,7 +492,7 @@ export default function MessagingCenter() {
         </div>
 
         {/* Tab bar */}
-        <div className="flex gap-0.5 overflow-x-auto scrollbar-none -mb-px">
+        <div className="flex flex-wrap gap-0.5 -mb-px">
           {([
             { id: "announcements", label: "Announcements", icon: Megaphone,
               badge: annItems.filter(a => a.isActive).length.toString() },

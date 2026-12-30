@@ -554,7 +554,7 @@ export default function WeeklyUpdates() {
       <div className="space-y-4">
 
           {/* Tabs */}
-          <div className="flex gap-0 border-b border-border overflow-x-auto">
+          <div className="flex flex-wrap gap-0 border-b border-border">
             <button
               onClick={() => setTab("updates")}
               className={`px-4 py-2.5 text-sm font-medium border-b-2 -mb-px transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 ${

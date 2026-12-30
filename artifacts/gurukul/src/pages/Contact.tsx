@@ -70,9 +70,9 @@ function CaptchaWidget({ onVerified }: { onVerified: () => void }) {
       <div className="flex items-center gap-2 mb-3">
         <ShieldCheck className="w-4 h-4 text-primary shrink-0" />
         <span className="text-sm font-semibold text-secondary">Quick Verification</span>
-        <span className="text-xs text-muted-foreground ml-auto">Prove you\u2019re human</span>
+        <span className="text-xs text-muted-foreground ml-auto">Prove you’re human</span>
       </div>
-      <div className="flex items-center gap-3">
+      <div className="flex flex-wrap items-center gap-3">
         <span className="text-base font-mono font-bold text-secondary bg-white border border-border rounded-lg px-3 py-2 shrink-0 min-w-[90px] text-center">
           {challenge.a} {challenge.op} {challenge.b} = ?
         </span>
@@ -165,7 +165,7 @@ export default function Contact() {
         <div className="grid lg:grid-cols-5 gap-10">
 
           {/* ── Left: Info panel ── */}
-          <div className="lg:col-span-2">
+          <div className="lg:col-span-2 min-w-0">
             <div className="bg-secondary text-white rounded-3xl p-8 shadow-xl relative overflow-hidden h-full">
               <div className="absolute top-0 right-0 opacity-10 pointer-events-none transform translate-x-1/4 -translate-y-1/4">
                 <img
@@ -183,7 +183,7 @@ export default function Contact() {
                     <MapPin className="w-6 h-6 text-accent" />
                   </div>
                   <div>
-                    <h4 className="font-bold text-lg mb-1">Temple Location</h4>
+                    <h4 className="font-bold text-lg mb-1 text-white">Temple Location</h4>
                     <p className="text-white/80 leading-relaxed">
                       {get("contact_address").split("\n").map((line, i) => (
                         <span key={i}>{line}{i === 0 && <br />}</span>
@@ -197,7 +197,7 @@ export default function Contact() {
                     <Phone className="w-6 h-6 text-accent" />
                   </div>
                   <div>
-                    <h4 className="font-bold text-lg mb-1">Phone</h4>
+                    <h4 className="font-bold text-lg mb-1 text-white">Phone</h4>
                     <p className="text-white/80">{get("contact_phone")}</p>
                   </div>
                 </div>
@@ -207,7 +207,7 @@ export default function Contact() {
                     <Mail className="w-6 h-6 text-accent" />
                   </div>
                   <div>
-                    <h4 className="font-bold text-lg mb-1">Email</h4>
+                    <h4 className="font-bold text-lg mb-1 text-white">Email</h4>
                     <p className="text-white/80">{get("contact_email")}</p>
                   </div>
                 </div>

@@ -35,6 +35,7 @@ type Course = {
   level: string; schedule: string; instructor: string; icon: string;
   learningAreas: string | null; levelsDetail: string | null; outcome: string | null;
   levels?: DbLevel[];
+  registrationOpen?: boolean; // false until the course has a fee
 };
 
 export default function Courses() {
@@ -93,7 +94,7 @@ export default function Courses() {
                           </span>
                           {dbLevels.length > 0 && (
                             <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-secondary/10 text-secondary flex items-center gap-1">
-                              <Layers className="w-3 h-3" /> {dbLevels.length} Levels
+                              <Layers className="w-3 h-3" /> {dbLevels.length} {dbLevels.length === 1 ? "Level" : "Levels"}
                             </span>
                           )}
                         </div>
@@ -170,12 +171,16 @@ export default function Courses() {
 
                   {/* Card Footer */}
                   <div className="px-8 pb-8">
-                    <Button className="w-full group" asChild>
-                      <Link href={`/parents?course=${encodeURIComponent(course.name)}`}>
-                        Enroll in {course.name}
-                        <ChevronRight className="w-4 h-4 ml-1 group-hover:translate-x-1 transition-transform" />
-                      </Link>
-                    </Button>
+                    {course.registrationOpen === false ? (
+                      <Button className="w-full" variant="outline" disabled>Opening soon</Button>
+                    ) : (
+                      <Button className="w-full group" asChild>
+                        <Link href={`/register?course=${course.id}`}>
+                          Enroll in {course.name}
+                          <ChevronRight className="w-4 h-4 ml-1 group-hover:translate-x-1 transition-transform" />
+                        </Link>
+                      </Button>
+                    )}
                   </div>
                 </motion.div>
               );

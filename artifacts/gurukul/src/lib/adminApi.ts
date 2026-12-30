@@ -89,7 +89,6 @@ export const adminApi = {
   students: {
     list:            () => request<unknown[]>("GET", "/students"),
     meta:            () => request<unknown>("GET", "/students/meta"),
-    unlinkedCount:   () => request<{ unlinkedCount: number }>("GET", "/students/unlinked-count"),
     register: (data: {
       firstName: string; lastName: string;
       dob?: string; grade?: string;
@@ -147,9 +146,6 @@ export const adminApi = {
     }) => request<{ success: boolean; amountReceived: number; receivedBy: string; receivedAt: string }>(
       "POST", `/students/${encodeURIComponent(studentCode)}/mark-paid`, data,
     ),
-    duplicates: () => request<unknown[][]>("GET", "/students/duplicates"),
-    merge:      (data: { canonicalCode: string; duplicateCodes: string[] }) =>
-      request<{ success: boolean; merged: number }>("POST", "/students/merge", data),
     currentRegistration: (studentCode: string, memberId: number) =>
       request<CurrentRegistrationSummary>(
         "GET",
@@ -241,9 +237,6 @@ export const adminApi = {
       idCardIssuingAuthority?: string;
       validationNotes?: string;
     }) => request("PATCH", `/members/${id}/validate`, data),
-  },
-  backfill: {
-    linkMembers: () => request<{ created: number; linked: number; reusedExisting: number; totalStudentsFixed: number }>("POST", "/backfill/members", {}),
   },
   inventory: {
     list:       () => request<unknown[]>("GET", "/inventory"),

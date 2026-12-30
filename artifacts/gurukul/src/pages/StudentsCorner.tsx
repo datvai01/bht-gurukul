@@ -2,7 +2,6 @@ import { useState, useEffect, useCallback } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Link } from "wouter";
 import { ChevronRight, Lock, CheckCircle2, Star, Trophy, Download, RotateCcw, Home, ArrowLeft, Sparkles, Copy, Check, ExternalLink } from "lucide-react";
-import { NaradJi } from "@/components/NaradJi";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -1584,7 +1583,6 @@ export default function StudentsCorner() {
             </button>
           </Link>
         </div>
-        <NaradJi />
       </div>
     );
   }
@@ -1699,7 +1697,6 @@ export default function StudentsCorner() {
             </motion.div>
           )}
         </div>
-        <NaradJi />
       </div>
     );
   }
@@ -1774,7 +1771,6 @@ export default function StudentsCorner() {
           </motion.button>
           {done && <p className="text-center text-green-600 font-semibold text-sm mt-3">✅ You've already passed this quiz! Retake anytime.</p>}
         </div>
-        <NaradJi />
       </div>
     );
   }
@@ -1880,7 +1876,6 @@ export default function StudentsCorner() {
           )}
         </div>
         {showConfetti && <Confetti />}
-        <NaradJi />
       </div>
     );
   }
@@ -2093,7 +2088,6 @@ export default function StudentsCorner() {
           </div>
         </motion.div>
       </div>
-      <NaradJi />
     </div>
   );
 }

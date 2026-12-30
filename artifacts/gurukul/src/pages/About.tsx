@@ -18,7 +18,7 @@ export default function About() {
         description={get("about_header_desc")}
       />
 
-      <section className="py-20">
+      <section className="py-20 overflow-hidden">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
           <div className="grid lg:grid-cols-2 gap-16 items-center">
             <motion.div

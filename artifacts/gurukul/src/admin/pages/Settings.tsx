@@ -5,7 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
 import {
-  Check, Lock, Bell, Globe, School, CalendarDays,
+  Check, Lock, Globe, CalendarDays,
   Loader2, AlertCircle, CreditCard, Eye, EyeOff,
   Home, Info, Phone, Shield, PlusCircle, Settings2, Mail, ShieldCheck,
 } from "lucide-react";
@@ -395,11 +395,6 @@ export default function Settings() {
     }
   }
 
-  function save(section: string) {
-    setSaved(section);
-    setTimeout(() => setSaved(null), 2500);
-  }
-
   const card = "bg-white rounded-2xl border border-border p-6 space-y-5";
   const sectionIcon = (bg: string, color: string, icon: React.ReactNode) => (
     <div className={`w-9 h-9 ${bg} ${color} rounded-xl flex items-center justify-center shrink-0`}>{icon}</div>
@@ -416,7 +411,7 @@ export default function Settings() {
 
       {/* ── Tab bar (admin only; teachers see just their account panel) ── */}
       {isAdmin && (
-        <div className="flex gap-1 bg-gray-100 rounded-2xl p-1 overflow-x-auto">
+        <div className="flex gap-1 bg-gray-100 rounded-2xl p-1 flex-wrap">
           {ADMIN_TABS.filter(tab => !tab.superAdminOnly || user?.isSuperAdmin).map(tab => (
             <button
               key={tab.id}
@@ -634,33 +629,6 @@ export default function Settings() {
                   : regWinSaved
                     ? <><Check className="w-4 h-4" /> Saved!</>
                     : "Save Registration Window"}
-              </Button>
-            </div>
-          </div>
-
-          {/* Academic Settings */}
-          <div className={card}>
-            <div className="flex items-center gap-3">
-              {sectionIcon("bg-purple-100", "text-purple-600", <Globe className="w-4 h-4" />)}
-              <h3 className="font-bold text-secondary">Academic Settings</h3>
-            </div>
-            <div className="grid sm:grid-cols-2 gap-4">
-              <div className="space-y-1.5">
-                <Label>Class Duration</Label>
-                <Input defaultValue="60 minutes" className="rounded-xl" />
-              </div>
-              <div className="space-y-1.5">
-                <Label>Session Start Date</Label>
-                <Input type="date" defaultValue="2026-06-01" className="rounded-xl" />
-              </div>
-              <div className="space-y-1.5">
-                <Label>Session End Date</Label>
-                <Input type="date" defaultValue="2026-09-30" className="rounded-xl" />
-              </div>
-            </div>
-            <div className="flex justify-end">
-              <Button onClick={() => save("academic")} className="rounded-xl gap-2">
-                {saved === "academic" ? <><Check className="w-4 h-4" /> Saved!</> : "Save Settings"}
               </Button>
             </div>
           </div>
@@ -971,62 +939,10 @@ export default function Settings() {
       {isAdmin && user?.isSuperAdmin && activeTab === "email" && <EmailSettingsCard />}
 
       {/* ══════════════════════════════════════════════
-          TAB: SYSTEM  (Organization + Notifications + Audit)
+          TAB: SYSTEM  (Audit log)
       ══════════════════════════════════════════════ */}
       {isAdmin && activeTab === "system" && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-5 items-start">
-
-          {/* ── Organization Info ── */}
-          <div className={card}>
-            <div className="flex items-center gap-3">
-              {sectionIcon("bg-primary/10", "text-primary", <School className="w-4 h-4" />)}
-              <div>
-                <h3 className="font-bold text-secondary">Gurukul Information</h3>
-                <p className="text-xs text-muted-foreground">Organization details displayed across the portal.</p>
-              </div>
-            </div>
-            <div className="grid sm:grid-cols-2 gap-4">
-              <div className="space-y-1.5"><Label>Organization Name</Label><Input defaultValue="Bhartiya Hindu Temple Gurukul" className="rounded-xl" /></div>
-              <div className="space-y-1.5"><Label>Address</Label><Input defaultValue="3671 Hyatts Rd, Powell, OH 43065" className="rounded-xl" /></div>
-              <div className="space-y-1.5"><Label>Phone</Label><Input defaultValue="(740) 369-0717" className="rounded-xl" /></div>
-              <div className="space-y-1.5 sm:col-span-2"><Label>Email</Label><Input defaultValue="gurukul@bhtohio.org" className="rounded-xl" /></div>
-            </div>
-            <div className="flex justify-end">
-              <Button onClick={() => save("gurukul")} className="rounded-xl gap-2">
-                {saved === "gurukul" ? <><Check className="w-4 h-4" /> Saved!</> : "Save Changes"}
-              </Button>
-            </div>
-          </div>
-
-          {/* ── Notification Preferences ── */}
-          <div className={card}>
-            <div className="flex items-center gap-3">
-              {sectionIcon("bg-green-100", "text-green-600", <Bell className="w-4 h-4" />)}
-              <div>
-                <h3 className="font-bold text-secondary">Notification Preferences</h3>
-                <p className="text-xs text-muted-foreground">Choose which system events trigger admin notifications.</p>
-              </div>
-            </div>
-            <div className="space-y-1">
-              {[
-                { label: "Payment overdue alerts",       defaultChecked: true },
-                { label: "Low inventory alerts",         defaultChecked: true },
-                { label: "New enrollment notifications", defaultChecked: true },
-                { label: "Upcoming event reminders",     defaultChecked: false },
-                { label: "Weekly summary report",        defaultChecked: false },
-              ].map(pref => (
-                <label key={pref.label} className="flex items-center justify-between p-3 rounded-xl hover:bg-gray-50 cursor-pointer">
-                  <span className="text-sm font-medium text-secondary">{pref.label}</span>
-                  <input type="checkbox" defaultChecked={pref.defaultChecked} className="w-4 h-4 accent-primary" />
-                </label>
-              ))}
-            </div>
-            <div className="flex justify-end">
-              <Button onClick={() => save("notifications")} className="rounded-xl gap-2">
-                {saved === "notifications" ? <><Check className="w-4 h-4" /> Saved!</> : "Save Preferences"}
-              </Button>
-            </div>
-          </div>
+        <div className="max-w-2xl">
 
           {/* ── Audit Log Retention ── */}
           <div className={card}>

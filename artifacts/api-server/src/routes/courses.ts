@@ -58,6 +58,8 @@ router.get("/", async (req, res) => {
           levelsDetail:   c.levelsDetail  ?? null,
           outcome:        c.outcome       ?? null,
           levels:         courseLevels,
+          // Parents cannot choose a course until its fee is set.
+          registrationOpen: c.fee !== null,
         };
       })
     );

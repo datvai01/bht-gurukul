@@ -44,8 +44,8 @@ Accessible at `/admin`. Three roles with role-based access control.
   staff or change a staff member's phone or email. Teachers see colleagues' names and courses, not contact details, and
   never see payment amounts.
 - **Operations managers** run Student Registration, Student Management and Member Management: add and edit records,
-  change subjects, validate, renew and record payments (`getVerifiedOfficeStaff`). Deleting, merging duplicates, linking
-  old records, bulk Excel updates and bulk email are for admins (`getVerifiedAdmin`).
+  change subjects, validate, renew and record payments (`getVerifiedOfficeStaff`). Deleting,
+  bulk Excel updates and bulk email are for admins (`getVerifiedAdmin`).
 - **Messages to parents**: the server works out who the sender may write to (`lib/message-recipients.ts`), stores each
   recipient in `admin_message_recipients`, and the Parents Portal shows a family only its own messages. More than 10
   parents needs a second admin's sign-in.

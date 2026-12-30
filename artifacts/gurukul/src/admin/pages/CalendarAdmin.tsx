@@ -312,12 +312,12 @@ export default function CalendarAdmin() {
 
       {view === "list" ? (
         <div className="bg-white rounded-2xl border border-border overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+          <div className="fit-table-wrap">
+            <table className="fit-table w-full text-sm">
               <thead className="bg-gray-50 border-b border-border">
                 <tr>
                   {["Event", "Date", "Time", "Location", "Category", "Recurring", "Actions"].map((h) => (
-                    <th key={h} className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap">{h}</th>
+                    <th key={h} className="text-left font-semibold text-muted-foreground px-4 py-3">{h}</th>
                   ))}
                 </tr>
               </thead>
@@ -325,30 +325,30 @@ export default function CalendarAdmin() {
                 {filtered.length === 0 && <tr><td colSpan={7} className="text-center py-12 text-muted-foreground">No events found.</td></tr>}
                 {filtered.map((e) => (
                   <tr key={e.id} className="border-b border-border/50 hover:bg-gray-50 transition-colors">
-                    <td className="px-4 py-3">
+                    <td data-label="Event" className="px-4 py-3">
                       <div className="font-medium text-secondary">{e.title}</div>
                       <div className="text-xs text-muted-foreground mt-0.5 line-clamp-1">{e.description}</div>
                       <TaskChips date={e.date} />
                     </td>
-                    <td className="px-4 py-3">
+                    <td data-label="Date" className="px-4 py-3">
                       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                         <Calendar className="w-3 h-3" />
                         {new Date(e.date + "T00:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}
                       </div>
                     </td>
-                    <td className="px-4 py-3">
+                    <td data-label="Time" className="px-4 py-3">
                       <div className="flex items-center gap-1.5 text-xs text-muted-foreground"><Clock className="w-3 h-3" />{e.time}</div>
                     </td>
-                    <td className="px-4 py-3">
+                    <td data-label="Location" className="px-4 py-3">
                       <div className="flex items-center gap-1.5 text-xs text-muted-foreground"><MapPin className="w-3 h-3" />{e.location}</div>
                     </td>
-                    <td className="px-4 py-3">
+                    <td data-label="Category" className="px-4 py-3">
                       <span className={`text-xs px-2 py-0.5 rounded-full font-medium ${catColors[e.category] ?? "bg-gray-100 text-gray-600"}`}>{e.category}</span>
                     </td>
-                    <td className="px-4 py-3">
+                    <td data-label="Recurring" className="px-4 py-3">
                       {e.isRecurring ? <RefreshCw className="w-4 h-4 text-primary" /> : <span className="text-xs text-muted-foreground">—</span>}
                     </td>
-                    <td className="px-4 py-3">
+                    <td data-label="Actions" className="px-4 py-3">
                       <div className="flex gap-2">
                         <button onClick={() => openEdit(e)} className="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100 flex items-center justify-center transition-colors">
                           <Edit2 className="w-3.5 h-3.5" />

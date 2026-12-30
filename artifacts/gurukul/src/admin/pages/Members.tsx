@@ -1310,8 +1310,8 @@ export default function Members() {
 
       {/* ── Table ── */}
       <div className="bg-white rounded-2xl border border-border overflow-hidden flex flex-col flex-1 min-h-0">
-        <div ref={tableRef} className="overflow-auto flex-1 min-h-[320px]">
-          <table className="w-full min-w-[1020px] text-xs border-collapse">
+        <div ref={tableRef} className="fit-table-wrap flex-1 min-h-[320px]">
+          <table className="fit-table fit-table-wide w-full text-xs border-collapse">
             <thead className="sticky top-0 z-10 bg-gray-50 border-b border-border shadow-sm">
               <tr>
                 <th className="px-3 py-2.5 w-8">
@@ -1338,7 +1338,7 @@ export default function Members() {
                 ].map((col) => (
                   <th
                     key={col.label || "actions"}
-                    className={`text-left font-semibold text-muted-foreground px-3 py-2.5 whitespace-nowrap select-none ${col.w} ${!col.noSort && col.key ? "cursor-pointer hover:text-secondary transition-colors" : ""}`}
+                    className={`text-left font-semibold text-muted-foreground px-3 py-2.5 select-none ${col.w} ${!col.noSort && col.key ? "cursor-pointer hover:text-secondary transition-colors" : ""}`}
                     onClick={() => !col.noSort && col.key && toggleSort(col.key as SortKey)}
                   >
                     {col.label}
@@ -1367,7 +1367,7 @@ export default function Members() {
                     onClick={() => openDetail(m)}
                   >
                     {/* Selecting a row must not open the member details. */}
-                    <td className="px-3 py-2.5" onClick={event => event.stopPropagation()}>
+                    <td data-label="Select" className="px-3 py-2.5" onClick={event => event.stopPropagation()}>
                       <input
                         type="checkbox"
                         aria-label={`Select ${m.name ?? "member"}`}
@@ -1377,7 +1377,7 @@ export default function Members() {
                         data-testid={`checkbox-member-${m.id}`}
                       />
                     </td>
-                    <td className="px-3 py-2.5">
+                    <td data-label="Member" className="px-3 py-2.5">
                       <div className="flex items-center gap-2">
                         <div className={`w-7 h-7 rounded-full flex items-center justify-center text-[11px] font-bold shrink-0 ${avatarColor(m.id)}`}>
                           {initials(m.name)}
@@ -1388,7 +1388,7 @@ export default function Members() {
                         </div>
                       </div>
                     </td>
-                    <td className="px-3 py-2.5">
+                    <td data-label="Contact" className="px-3 py-2.5">
                       <div className="space-y-0.5 min-w-0">
                         {m.email && (
                           <div className="flex items-center gap-1.5 text-muted-foreground truncate max-w-[200px]">
@@ -1405,7 +1405,7 @@ export default function Members() {
                         {!m.email && !m.phone && <span className="text-muted-foreground/40">—</span>}
                       </div>
                     </td>
-                    <td className="px-3 py-2.5">
+                    <td data-label="Employer" className="px-3 py-2.5">
                       {m.employer
                         ? <div className="flex items-center gap-1.5 text-muted-foreground truncate max-w-[140px]">
                             <Building2 className="w-3 h-3 text-muted-foreground/60 shrink-0" />
@@ -1414,7 +1414,7 @@ export default function Members() {
                         : <span className="text-muted-foreground/40">—</span>
                       }
                     </td>
-                    <td className="px-3 py-2.5">
+                    <td data-label="Status" className="px-3 py-2.5">
                       <div className="flex flex-col gap-0.5">
                         <StatusBadge isActive={m.isActive} expiringSoon={m.expiringSoon} size="xs" />
                         {m.isActive && m.createdAt && (
@@ -1425,7 +1425,7 @@ export default function Members() {
                         {m.tierName && <span className="text-[10px] text-muted-foreground leading-tight">{m.tierName}</span>}
                       </div>
                     </td>
-                    <td className="px-3 py-2.5">
+                    <td data-label="Verification" className="px-3 py-2.5">
                       <div className="flex flex-col gap-0.5">
                         <ValidationBadge member={m} size="xs" />
                         {m.validationStatus === "Validated" && (m.validatedByAdminName || m.validationDate) && (
@@ -1440,7 +1440,7 @@ export default function Members() {
                         )}
                       </div>
                     </td>
-                    <td className="px-3 py-2.5">
+                    <td data-label="Membership Fee" className="px-3 py-2.5">
                       <div className="flex flex-col gap-0.5 min-w-[70px]">
                         <MemFeeBadge status={m.memFeeStatus} size="xs" />
                         {m.memFeeDue > 0 && (
@@ -1455,15 +1455,15 @@ export default function Members() {
                         )}
                       </div>
                     </td>
-                    <td className="px-3 py-2.5 text-center">
+                    <td data-label="Students" className="px-3 py-2.5 text-center">
                       <span className={`font-semibold px-2 py-0.5 rounded-full ${m.studentCount > 0 ? "bg-blue-100 text-blue-700" : "bg-gray-100 text-muted-foreground"}`}>
                         {m.studentCount}
                       </span>
                     </td>
-                    <td className="px-3 py-2.5 text-muted-foreground whitespace-nowrap">
+                    <td data-label="Registered" className="px-3 py-2.5 text-muted-foreground whitespace-nowrap">
                       {fmtDate(m.createdAt)}
                     </td>
-                    <td className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
+                    <td data-label="Actions" className="px-3 py-2.5" onClick={(e) => e.stopPropagation()}>
                       <div className="flex items-center gap-1 justify-end">
                         {canEdit && (!m.isActive || m.expiringSoon) && (
                           <button onClick={() => setRenewModal(m)} title="Renew membership"

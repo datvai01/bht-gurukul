@@ -116,3 +116,52 @@
   from { opacity: 0; transform: translateY(12px); }
   to   { opacity: 1; transform: translateY(0); }
 }
+
+/* ── Tables that never scroll sideways ──────────────────────────────────────────
+   Put `fit-table-wrap` on the scrolling box and `fit-table` on the table, and give every cell a
+   data-label with its column name. Text wraps between words, and long emails wrap anywhere. When the
+   box is too narrow for the columns (640px, or 1040px with `fit-table-wide`), each row becomes a card
+   that shows the labels instead; select-all and the sortable column names stay in a row on top. */
+.fit-table-wrap { container: fit-table / inline-size; overflow-x: hidden; overflow-y: auto; }
+.fit-table td, .fit-table th { overflow-wrap: break-word; }
+.fit-table td .truncate { max-width: none; white-space: normal; }
+.fit-table td[data-label*="Contact"] { overflow-wrap: anywhere; }
+.fit-table td div { min-width: 0; }
+.fit-table-wide :is(td, th) { padding-inline: 0.5rem; }
+.fit-table td .rounded-full { white-space: nowrap; }
+.fit-table td .flex-col > .rounded-full { align-self: flex-start; }
+.fit-table-plain td, .fit-table-plain th { overflow-wrap: anywhere; }
+
+@container fit-table (width < 640px) {
+  .fit-table, .fit-table > tbody { display: block; }
+  .fit-table > thead { display: block; padding: 0.6rem 1rem; }
+  .fit-table > thead:not(:has(input, .cursor-pointer)) { display: none; }
+  .fit-table > thead > tr { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.9rem; }
+  .fit-table > thead > tr > th { display: none; width: auto; padding: 0; }
+  .fit-table > thead > tr > th:is(.cursor-pointer, :has(input)) { display: block; }
+  .fit-table > thead > tr > th:has(input)::after { content: " Select all"; }
+  .fit-table > tbody > tr { display: grid; grid-template-columns: minmax(0, 1fr); column-gap: 1.5rem; padding: 0.75rem 1rem; }
+  .fit-table > tbody > tr > td { display: block; padding: 0.2rem 0; text-align: left; }
+  .fit-table > tbody > tr > td[colspan] { grid-column: 1 / -1; }
+  .fit-table > tbody > tr > td[data-label] { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: 0.15rem 0.75rem; align-content: start; }
+  .fit-table > tbody > tr > td[data-label]::before { content: attr(data-label); font-size: 0.75rem; font-weight: 600; font-family: var(--font-sans); color: hsl(var(--muted-foreground)); }
+  .fit-table > tbody > tr > td[data-label] > * { grid-column: 2; justify-self: start; text-align: left; }
+  .fit-table > tbody > tr > td[data-label] > div { justify-self: stretch; justify-content: flex-start; }
+}
+
+@container fit-table (640px <= width < 1040px) {
+  .fit-table-wide, .fit-table-wide > tbody { display: block; }
+  .fit-table-wide > thead { display: block; padding: 0.6rem 1rem; }
+  .fit-table-wide > thead:not(:has(input, .cursor-pointer)) { display: none; }
+  .fit-table-wide > thead > tr { display: flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.9rem; }
+  .fit-table-wide > thead > tr > th { display: none; width: auto; padding: 0; }
+  .fit-table-wide > thead > tr > th:is(.cursor-pointer, :has(input)) { display: block; }
+  .fit-table-wide > thead > tr > th:has(input)::after { content: " Select all"; }
+  .fit-table-wide > tbody > tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 1.5rem; padding: 0.75rem 1rem; }
+  .fit-table-wide > tbody > tr > td { display: block; padding: 0.2rem 0; text-align: left; }
+  .fit-table-wide > tbody > tr > td[colspan] { grid-column: 1 / -1; }
+  .fit-table-wide > tbody > tr > td[data-label] { display: grid; grid-template-columns: 6.5rem minmax(0, 1fr); gap: 0.15rem 0.75rem; align-content: start; }
+  .fit-table-wide > tbody > tr > td[data-label]::before { content: attr(data-label); font-size: 0.75rem; font-weight: 600; font-family: var(--font-sans); color: hsl(var(--muted-foreground)); }
+  .fit-table-wide > tbody > tr > td[data-label] > * { grid-column: 2; justify-self: start; text-align: left; }
+  .fit-table-wide > tbody > tr > td[data-label] > div { justify-self: stretch; justify-content: flex-start; }
+}

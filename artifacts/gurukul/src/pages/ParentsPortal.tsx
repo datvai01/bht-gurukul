@@ -10,6 +10,8 @@ import {
   Calendar, ChevronUp, User, FileText, Loader2, MessageSquare, Eye, X,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useListCourses } from "@workspace/api-client-react";
+import { useRegistrationSeason } from "@/hooks/useSiteContent";
 import { adminApi } from "@/lib/adminApi";
 import { formatMemberPhone, validateMemberPhone } from "@/lib/validators";
 import { apiFetch, errorMessage, failureFrom, showLoadError } from "@/lib/errors";
@@ -29,7 +31,7 @@ const STATS = [
   { value: "800+",         label: "Students Enrolled" },
   { value: "15+",          label: "Years of Service" },
   { value: "Every Sunday", label: "Weekly Classes" },
-  { value: "All Ages",     label: "Ages 3–18 Welcome" },
+  { value: "6+",           label: "Years and Older" },
 ];
 
 const BENEFITS = [
@@ -37,7 +39,7 @@ const BENEFITS = [
     icon: Globe,
     color: "bg-orange-100 text-orange-600",
     title: "Language Mastery",
-    desc: "Children learn to read, write, and speak Hindi, Sanskrit, Telugu, Tamil, or Gujarati — languages that connect them to their heritage.",
+    desc: "Children learn to read, write, and speak languages that connect them to their heritage.",
   },
   {
     icon: Heart,
@@ -71,13 +73,10 @@ const BENEFITS = [
   },
 ];
 
-const PROGRAMS = [
-  { lang: "Hindi",     emoji: "🇮🇳", desc: "Conversational and literary Hindi for all ages.", color: "border-orange-200 bg-orange-50" },
-  { lang: "Sanskrit",  emoji: "📿", desc: "The mother of all languages — shlokas, grammar, and Vedic text.", color: "border-amber-200 bg-amber-50" },
-  { lang: "Dharma",    emoji: "🕉️", desc: "Hindu heritage, stories from epics, moral education.", color: "border-rose-200 bg-rose-50" },
-  { lang: "Telugu",    emoji: "🌺", desc: "Read, write, and speak Telugu with cultural context.", color: "border-violet-200 bg-violet-50" },
-  { lang: "Tamil",     emoji: "🌸", desc: "One of the world's oldest languages, taught with pride.", color: "border-sky-200 bg-sky-50" },
-  { lang: "Gujarati",  emoji: "🪁", desc: "Script, conversation, and cultural traditions of Gujarat.", color: "border-green-200 bg-green-50" },
+// Card colours for the course list, used in turn.
+const PROGRAM_COLORS = [
+  "border-orange-200 bg-orange-50", "border-amber-200 bg-amber-50", "border-rose-200 bg-rose-50",
+  "border-violet-200 bg-violet-50", "border-sky-200 bg-sky-50", "border-green-200 bg-green-50",
 ];
 
 const ACTIVITIES = [
@@ -530,6 +529,8 @@ export default function ParentsPortal() {
   const [testimonials, setTestimonials] = useState<Testimonial[]>([]);
   const [testimonialsLoading, setTestimonialsLoading] = useState(true);
   const [membershipFee, setMembershipFee] = useState<number | null>(null);
+  const { data: courses = [] } = useListCourses();
+  const registration = useRegistrationSeason();
 
   useEffect(() => {
     fetch("/api/settings")
@@ -586,8 +587,8 @@ export default function ParentsPortal() {
           <motion.p variants={fadeUp} custom={3}
             className="text-white/70 text-lg sm:text-xl max-w-2xl mx-auto leading-relaxed">
             Give your child the extraordinary gift of language, culture, and Dharma.
-            Classes in Hindi, Sanskrit, Dharma, Telugu, Tamil, and Gujarati — taught
-            by dedicated educators in a warm, family-centred community.
+            Classes in Indian languages and Hindu Dharma, taught by dedicated educators
+            in a warm, family-centred community.
           </motion.p>
 
           <motion.div variants={fadeUp} custom={4}
@@ -689,34 +690,33 @@ export default function ParentsPortal() {
             </motion.p>
             <motion.h2 variants={fadeUp} custom={1}
               className="text-3xl sm:text-4xl font-display font-bold text-secondary">
-              Six Languages, One Community
+              Our Courses
             </motion.h2>
             <motion.p variants={fadeUp} custom={2}
               className="text-muted-foreground mt-3 max-w-xl mx-auto">
-              All programs are structured across multiple levels, designed for children ages 3–18,
-              and taught by experienced, passionate educators.
+              For children aged 6 and older, taught by experienced, passionate educators.
             </motion.p>
           </motion.div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-            {PROGRAMS.map((p, i) => (
+            {courses.map((course, i) => (
               <motion.div
-                key={p.lang}
+                key={course.id}
                 initial="hidden"
                 whileInView="visible"
                 viewport={{ once: true, margin: "-60px" }}
                 custom={i * 0.08}
                 variants={fadeUp}
-                className={cn("rounded-2xl p-6 border-2 hover:shadow-md transition-all group", p.color)}
+                className={cn("rounded-2xl p-6 border-2 hover:shadow-md transition-all group", PROGRAM_COLORS[i % PROGRAM_COLORS.length])}
               >
-                <div className="text-4xl mb-4">{p.emoji}</div>
+                <div className="text-4xl mb-4">{course.icon}</div>
                 <h3 className="font-display font-bold text-secondary text-xl mb-2 group-hover:text-primary transition-colors">
-                  {p.lang}
+                  {course.name}
                 </h3>
-                <p className="text-muted-foreground text-sm leading-relaxed">{p.desc}</p>
+                <p className="text-muted-foreground text-sm leading-relaxed">{course.description}</p>
                 <div className="mt-4 flex items-center gap-2 text-xs font-semibold text-primary/70">
                   <CheckCircle2 className="w-3.5 h-3.5" />
-                  Multiple levels · All ages
+                  {course.ageGroup}
                 </div>
               </motion.div>
             ))}
@@ -914,8 +914,9 @@ export default function ParentsPortal() {
             Ready to Begin Your Child's Journey?
           </motion.h2>
           <motion.p variants={fadeUp} custom={2} className="text-white/70 text-lg">
-            Enrollment for the 2026–27 academic year is open. Seats are limited
-            — secure your child's place today.
+            {registration.isOpen
+              ? `Registration for the ${registration.year} school year is open. Seats are limited.`
+              : "See when registration opens, or contact us with any question."}
           </motion.p>
           <motion.div variants={fadeUp} custom={3} className="flex flex-col sm:flex-row gap-4 justify-center">
             <Link href={REGISTER_HREF}>
@@ -934,7 +935,7 @@ export default function ParentsPortal() {
           <motion.div variants={fadeUp} custom={4}
             className="flex items-center justify-center gap-2 text-white/50 text-sm pt-2">
             <ShieldCheck className="w-4 h-4 text-green-400" />
-            Secure registration · {membershipFee !== null ? `$${membershipFee}` : "$150"} annual temple membership · Classes every Sunday
+            Secure registration · {membershipFee !== null && `$${membershipFee} annual temple membership · `}Classes every Sunday
           </motion.div>
         </motion.div>
       </section>

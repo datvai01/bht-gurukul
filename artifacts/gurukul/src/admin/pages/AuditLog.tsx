@@ -144,8 +144,8 @@ function DetailView({ entry }: { entry: AuditEntry }) {
 
     return (
       <div className="space-y-3">
-        <div className="overflow-x-auto rounded-xl border border-border">
-          <table className="w-full text-xs">
+        <div className="rounded-xl border border-border overflow-hidden">
+          <table className="fit-table-plain w-full text-xs">
             <thead>
               <tr className="bg-gray-50 border-b border-border">
                 <th className="text-left px-3 py-2 font-semibold text-muted-foreground uppercase tracking-wider">Field</th>
@@ -158,12 +158,12 @@ function DetailView({ entry }: { entry: AuditEntry }) {
                 const isChanged = JSON.stringify(prev[k]) !== JSON.stringify(next[k]);
                 return (
                   <tr key={k} className={isChanged ? "bg-yellow-50/60" : ""}>
-                    <td className="px-3 py-2 font-mono text-secondary font-medium whitespace-nowrap">
+                    <td className="px-3 py-2 font-mono text-secondary font-medium">
                       {k}
                       {isChanged && <span className="ml-1.5 text-[10px] bg-yellow-200 text-yellow-800 rounded px-1">changed</span>}
                     </td>
-                    <td className="px-3 py-2 text-red-700 max-w-[200px] break-all">{formatValue(prev[k])}</td>
-                    <td className="px-3 py-2 text-emerald-700 max-w-[200px] break-all">{formatValue(next[k])}</td>
+                    <td className="px-3 py-2 text-red-700 break-all">{formatValue(prev[k])}</td>
+                    <td className="px-3 py-2 text-emerald-700 break-all">{formatValue(next[k])}</td>
                   </tr>
                 );
               })}
@@ -182,12 +182,12 @@ function DetailView({ entry }: { entry: AuditEntry }) {
     return (
       <div className="space-y-2">
         <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">Created Record</p>
-        <div className="overflow-x-auto rounded-xl border border-emerald-100">
-          <table className="w-full text-xs">
+        <div className="rounded-xl border border-emerald-100 overflow-hidden">
+          <table className="fit-table-plain w-full text-xs">
             <tbody className="divide-y divide-emerald-50">
               {Object.entries(next).map(([k, v]) => (
                 <tr key={k} className="bg-emerald-50/40">
-                  <td className="px-3 py-1.5 font-mono text-secondary font-medium w-40">{k}</td>
+                  <td className="px-3 py-1.5 font-mono text-secondary font-medium w-1/3">{k}</td>
                   <td className="px-3 py-1.5 text-emerald-800 break-all">{formatValue(v)}</td>
                 </tr>
               ))}
@@ -207,12 +207,12 @@ function DetailView({ entry }: { entry: AuditEntry }) {
         <p className="text-xs font-semibold text-muted-foreground uppercase tracking-wider">
           {entry.actionType === "Delete" ? "Deleted Record" : "Record Value"}
         </p>
-        <div className="overflow-x-auto rounded-xl border border-red-100">
-          <table className="w-full text-xs">
+        <div className="rounded-xl border border-red-100 overflow-hidden">
+          <table className="fit-table-plain w-full text-xs">
             <tbody className="divide-y divide-red-50">
               {Object.entries(data).map(([k, v]) => (
                 <tr key={k} className="bg-red-50/30">
-                  <td className="px-3 py-1.5 font-mono text-secondary font-medium w-40">{k}</td>
+                  <td className="px-3 py-1.5 font-mono text-secondary font-medium w-1/3">{k}</td>
                   <td className="px-3 py-1.5 text-red-800 break-all">{formatValue(v)}</td>
                 </tr>
               ))}
@@ -584,12 +584,12 @@ export default function AuditLog() {
             )}
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
+          <div className="fit-table-wrap">
+            <table className="fit-table fit-table-wide w-full text-sm">
               <thead>
                 <tr className="border-b border-border bg-gray-50">
                   {["Date / Time", "User", "Role", "Module", "Action", "Entity", "Curr. Year", "Details"].map(h => (
-                    <th key={h} className="text-left px-4 py-3 text-xs font-semibold text-muted-foreground uppercase tracking-wider whitespace-nowrap">{h}</th>
+                    <th key={h} className="text-left px-4 py-3 text-xs font-semibold text-muted-foreground uppercase tracking-wider">{h}</th>
                   ))}
                 </tr>
               </thead>
@@ -597,39 +597,39 @@ export default function AuditLog() {
                 {entries.map(entry => (
                   <Fragment key={entry.id}>
                     <tr className="hover:bg-gray-50/70 transition-colors">
-                      <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
+                      <td data-label="Date / Time" className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
                         {formatDate(entry.createdAt)}
                       </td>
-                      <td className="px-4 py-3">
+                      <td data-label="User" className="px-4 py-3">
                         <span className="font-medium text-secondary text-xs">{entry.adminName}</span>
                       </td>
-                      <td className="px-4 py-3">
+                      <td data-label="Role" className="px-4 py-3">
                         {entry.userRole && (
                           <span className="text-[11px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-600 font-medium whitespace-nowrap">
                             {ROLE_LABELS[entry.userRole] ?? entry.userRole}
                           </span>
                         )}
                       </td>
-                      <td className="px-4 py-3">
+                      <td data-label="Module" className="px-4 py-3">
                         <span className={`text-xs px-2 py-1 rounded-lg font-medium ${MODULE_BADGE_COLORS[entry.moduleName] ?? "bg-gray-100 text-gray-700"}`}>
                           {entry.moduleName}
                         </span>
                       </td>
-                      <td className="px-4 py-3">
+                      <td data-label="Action" className="px-4 py-3">
                         <span className={`text-xs px-2.5 py-1 rounded-full font-semibold ${ACTION_COLORS[entry.actionType] ?? "bg-gray-100 text-gray-700 border border-gray-200"}`}>
                           {entry.actionType}
                         </span>
                       </td>
-                      <td className="px-4 py-3">
+                      <td data-label="Entity" className="px-4 py-3">
                         <div className="font-medium text-secondary text-xs leading-tight">{entry.entityName}</div>
                         {entry.entityId && (
                           <div className="text-[11px] text-muted-foreground font-mono mt-0.5">{entry.entityId}</div>
                         )}
                       </td>
-                      <td className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
+                      <td data-label="School Year" className="px-4 py-3 text-xs text-muted-foreground whitespace-nowrap">
                         {entry.curriculumYear ?? "—"}
                       </td>
-                      <td className="px-4 py-3 text-center">
+                      <td data-label="Details" className="px-4 py-3 text-center">
                         {(entry.previousValue || entry.newValue) && (
                           <button
                             onClick={() => setExpanded(expanded === entry.id ? null : entry.id)}

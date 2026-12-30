@@ -1,4 +1,5 @@
 import { useState, useEffect } from "react";
+import { templeToday } from "@/lib/temple-date";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
@@ -59,6 +60,20 @@ export function useSiteContent() {
   }
 
   return { get, content };
+}
+
+/** The school year parents register for, and whether registration is open today (temple time). */
+export function useRegistrationSeason(): { year: string; isOpen: boolean } {
+  const { content } = useSiteContent();
+  const year = content.registration_curriculum_year?.trim() ?? "";
+  const range = year.match(/^(\d{4})-(\d{4})$/);
+  const opens = content.registration_open_date ?? "";
+  const closes = content.registration_close_date ?? "";
+  const today = templeToday();
+  return {
+    year: range ? `${range[1]}–${range[2].slice(-2)}` : year,
+    isOpen: Boolean(year && opens && closes && today >= opens && today <= closes),
+  };
 }
 
 /** Invalidate cache (call after admin saves new content) */

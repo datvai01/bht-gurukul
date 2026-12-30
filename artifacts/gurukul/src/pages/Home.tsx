@@ -5,7 +5,7 @@ import { Calendar, Bell, Users, BookOpen, ArrowRight, MapPin, Clock } from "luci
 import { useListAnnouncements, useListCourses, useListEvents } from "@workspace/api-client-react";
 import { format } from "date-fns";
 import { useState, useEffect } from "react";
-import { useSiteContent } from "@/hooks/useSiteContent";
+import { useRegistrationSeason, useSiteContent } from "@/hooks/useSiteContent";
 
 const shlokas = [
   {
@@ -35,6 +35,7 @@ export default function Home() {
   const { data: announcements = [] } = useListAnnouncements();
   const { data: events = [], isLoading: loadingEvents } = useListEvents();
   const { get } = useSiteContent();
+  const registration = useRegistrationSeason();
 
   const [shlokaIndex, setShlokaIndex] = useState(0);
   const [visible, setVisible] = useState(true);
@@ -85,10 +86,12 @@ export default function Home() {
               transition={{ duration: 0.7 }}
               className="lg:col-span-3"
             >
-              <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-primary/10 text-primary text-sm font-medium mb-4">
-                <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
-                Admissions open for {new Date().getFullYear()}
-              </div>
+              {registration.isOpen && (
+                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-primary/10 text-primary text-sm font-medium mb-4">
+                  <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse" />
+                  Admissions open for {registration.year}
+                </div>
+              )}
               <h1 className="text-4xl md:text-5xl lg:text-6xl font-display font-bold leading-tight mb-4">
                 {get("home_hero_headline")}
               </h1>
@@ -107,7 +110,7 @@ export default function Home() {
               {/* Quick nav strip */}
               <div className="flex flex-wrap gap-4">
                 {[
-                  { icon: BookOpen, label: "6 Courses", href: "/courses" },
+                  { icon: BookOpen, label: courses.length ? `${courses.length} Courses` : "Courses", href: "/courses" },
                   { icon: Calendar, label: "Academic Calendar", href: "/calendar" },
                   { icon: Users, label: "Parents Portal", href: "/parents" },
                 ].map(({ icon: Icon, label, href }) => (
@@ -203,7 +206,7 @@ export default function Home() {
               <div className="flex items-center justify-between mb-5">
                 <div>
                   <h2 className="text-2xl font-display font-bold text-secondary">Our Courses</h2>
-                  <p className="text-sm text-muted-foreground mt-0.5">Six languages, all age groups, structured levels</p>
+                  <p className="text-sm text-muted-foreground mt-0.5">For children aged 6 and older</p>
                 </div>
                 <Button variant="outline" size="sm" asChild>
                   <Link href="/courses">View All</Link>

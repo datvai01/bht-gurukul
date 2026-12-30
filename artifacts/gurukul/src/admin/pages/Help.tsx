@@ -360,7 +360,7 @@ const SECTIONS: SpecSection[] = [
     notes: [
       "Super Admin (admin@gurukul.org) logs in with email + password and cannot be deactivated, deleted, or have their role changed.",
       "Course Coordinators can access: Course Management, Staff Management, Inventory, Communication Hub, and Calendar.",
-      "Operations Managers can access: Dashboard, Student Registration, Student Management, and Member Management. They can add and edit records, change subjects, validate and renew members, and record payments. Deleting, merging duplicates, Bulk Update and Send Email are for admins.",
+      "Operations Managers can access: Dashboard, Student Registration, Student Management, and Member Management. They can add and edit records, change subjects, validate and renew members, and record payments. Deleting, Bulk Update and Send Email are for admins.",
       "Neither Course Coordinators nor Operations Managers can access User Management, Audit Logs, or Settings — those remain Admin-only.",
       "Role changes are recorded in the Audit Log with the old and new role for accountability.",
       "A user whose account is deactivated is blocked instantly — no grace period.",
@@ -491,7 +491,6 @@ const SECTIONS: SpecSection[] = [
       { heading: "Choose a course", detail: "The home screen shows two categories: Indian Languages and Culture & Dharma. Select any course to enter its learning hub." },
       { heading: "Explore learning activities", detail: "Each course has interactive activities: quizzes, matching games, fun facts, word searches, and flashcards. Activities are age-appropriate and aligned with the course content." },
       { heading: "Track progress", detail: "Progress (completed activities, scores) is saved in the browser's local storage — no account needed. Students earn badges and see their completion percentage per course." },
-      { heading: "Narad Ji", detail: "Narad Ji (the chatbot) appears in Student's Corner with a student-friendly greeting. Students can ask Narad Ji about courses, activities, or anything Gurukul-related." },
     ],
     notes: [
       "Progress is stored locally in the student's browser — clearing browser data will reset progress.",
@@ -500,7 +499,6 @@ const SECTIONS: SpecSection[] = [
     ],
     tips: [
       "Share the /students-corner link directly with parents to encourage students to practise at home.",
-      "Narad Ji shows a special student-friendly greeting on the Student's Corner page.",
     ],
   },
   {

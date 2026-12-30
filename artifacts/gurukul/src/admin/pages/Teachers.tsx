@@ -282,12 +282,12 @@ function StaffScheduleList({ teachers }: { teachers: Teacher[] }) {
   });
 
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-xs border-collapse">
+    <div className="fit-table-wrap">
+      <table className="fit-table-plain w-full text-xs border-collapse">
         <thead>
           <tr className="bg-gray-50">
             {["Course","Level","Section","Time","Teacher"].map(h => (
-              <th key={h} className="text-left px-3 py-2.5 font-semibold text-muted-foreground border border-border/60 whitespace-nowrap">{h}</th>
+              <th key={h} className="text-left px-3 py-2.5 font-semibold text-muted-foreground border border-border/60">{h}</th>
             ))}
           </tr>
         </thead>
@@ -299,7 +299,7 @@ function StaffScheduleList({ teachers }: { teachers: Teacher[] }) {
                 {/* Course cell — only rendered on first row of each course */}
                 {row.courseSpan !== undefined && (
                   <td rowSpan={row.courseSpan}
-                    className={`px-3 py-2.5 border border-border/60 font-bold align-top whitespace-nowrap ${p.bg}`}
+                    className={`px-3 py-2.5 border border-border/60 font-bold align-top ${p.bg}`}
                     style={{ borderLeft: `4px solid` }}
                   >
                     <span className={`inline-flex items-center gap-1.5 ${p.text}`}>
@@ -312,7 +312,7 @@ function StaffScheduleList({ teachers }: { teachers: Teacher[] }) {
                 {/* Level cell */}
                 {row.levelSpan !== undefined && (
                   <td rowSpan={row.levelSpan}
-                    className={`px-3 py-2.5 border border-border/60 text-[11px] font-semibold align-top whitespace-nowrap ${p.bg} ${p.text} opacity-90`}
+                    className={`px-3 py-2.5 border border-border/60 text-[11px] font-semibold align-top ${p.bg} ${p.text} opacity-90`}
                   >
                     {row.levelName !== "—" ? row.levelName : ""}
                   </td>
@@ -324,7 +324,7 @@ function StaffScheduleList({ teachers }: { teachers: Teacher[] }) {
                 </td>
 
                 {/* Time */}
-                <td className="px-3 py-2.5 border border-border/40 text-muted-foreground whitespace-nowrap tabular-nums">
+                <td className="px-3 py-2.5 border border-border/40 text-muted-foreground tabular-nums">
                   {row.time}
                 </td>
 
@@ -727,21 +727,21 @@ export default function Teachers() {
       {/* ── Staff List Tab ─────────────────────────────────────────── */}
       {activeTab === "staff-list" && (
       <div className="bg-white rounded-2xl border border-border overflow-hidden">
-        <div ref={tableRef} className="overflow-auto max-h-[560px]">
-          <table className="w-full text-sm">
+        <div ref={tableRef} className="fit-table-wrap max-h-[560px]">
+          <table className="fit-table fit-table-wide w-full text-sm">
             <thead className="bg-gray-50 border-b border-border sticky top-0 z-10">
               <tr>
-                <th className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("name")}>
+                <th className="text-left font-semibold text-muted-foreground px-4 py-3 cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("name")}>
                   Staff Member<SortIcon col="name" />
                 </th>
-                <th className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("category")}>
+                <th className="text-left font-semibold text-muted-foreground px-4 py-3 cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("category")}>
                   Category / Paired<SortIcon col="category" />
                 </th>
-                <th className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap">Courses</th>
-                <th className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("lastLoginAt")}>
+                <th className="text-left font-semibold text-muted-foreground px-4 py-3">Courses</th>
+                <th className="text-left font-semibold text-muted-foreground px-4 py-3 cursor-pointer select-none hover:bg-gray-100 transition-colors" onClick={() => handleSort("lastLoginAt")}>
                   Last Login<SortIcon col="lastLoginAt" />
                 </th>
-                <th className="text-left font-semibold text-muted-foreground px-4 py-3 whitespace-nowrap">Actions</th>
+                <th className="text-left font-semibold text-muted-foreground px-4 py-3">Actions</th>
               </tr>
             </thead>
             <tbody>
@@ -753,7 +753,7 @@ export default function Teachers() {
                 return (
                 <tr key={t.id} className="border-b border-border/50 hover:bg-gray-50 transition-colors align-top">
                   {/* Name + Contact */}
-                  <td className="px-4 py-3 min-w-[200px]">
+                  <td data-label="Staff Member" className="px-4 py-3">
                     <div className="flex items-center gap-2.5">
                       <div className="w-8 h-8 bg-primary/10 text-primary rounded-full flex items-center justify-center font-bold text-sm shrink-0">
                         {t.name.split(" ").pop()?.charAt(0) ?? "T"}
@@ -775,7 +775,7 @@ export default function Teachers() {
                   </td>
 
                   {/* Category + Paired */}
-                  <td className="px-4 py-3 whitespace-nowrap">
+                  <td data-label="Category / Paired" className="px-4 py-3 whitespace-nowrap">
                     <div className="flex flex-col gap-1">
                       <span className={`self-start text-xs px-2 py-0.5 rounded-full font-medium ${
                         t.category === "Assistant" ? "bg-purple-100 text-purple-700" : "bg-blue-100 text-blue-700"
@@ -797,13 +797,13 @@ export default function Teachers() {
                   </td>
 
                   {/* Assigned sections — course · level · section per line */}
-                  <td className="px-4 py-3">
+                  <td data-label="Courses" className="px-4 py-3">
                     {t.assignments.length === 0 ? (
                       <span className="text-xs text-muted-foreground italic">None assigned</span>
                     ) : (
                       <div className="space-y-1">
                         {t.assignments.map((a, i) => (
-                          <div key={i} className="flex items-center gap-1 text-[11px] whitespace-nowrap">
+                          <div key={i} className="flex flex-wrap items-center gap-1 text-[11px]">
                             <BookOpen className="w-2.5 h-2.5 text-primary shrink-0" />
                             <span className="font-medium text-secondary">{a.courseName}</span>
                             {a.levelName  && <><span className="text-muted-foreground/50">·</span><span className="text-muted-foreground">{a.levelName}</span></>}
@@ -815,7 +815,7 @@ export default function Teachers() {
                   </td>
 
                   {/* Last Login */}
-                  <td className="px-4 py-3 whitespace-nowrap">
+                  <td data-label="Last Login" className="px-4 py-3 whitespace-nowrap">
                     {t.lastLoginAt ? (
                       <>
                         <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -847,7 +847,7 @@ export default function Teachers() {
                   </td>
 
                   {/* Actions */}
-                  <td className="px-4 py-3">
+                  <td data-label="Actions" className="px-4 py-3">
                     <div className="flex gap-1.5">
                       {t.canManage && (<>
                       <button
