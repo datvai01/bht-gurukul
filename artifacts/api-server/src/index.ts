@@ -4,8 +4,8 @@ import { seedIfEmpty } from "./lib/seed";
 import { seedSuperAdmin } from "./routes/auth";
 import { startAuditPurgeScheduler } from "./routes/admin/audit";
 import { backfillMemberNameParts } from "./lib/member-name";
-import { resumeInterruptedBulkEmails } from "./lib/bulk-email-delivery";
-import { startCampaignScheduler } from "./lib/campaign-delivery";
+import { finishCurrentEmails } from "./lib/email-lease";
+import { startEmailScheduler } from "./lib/email-scheduler";
 
 const rawPort = process.env["PORT"];
 
@@ -34,6 +34,11 @@ app.listen(port, (err) => {
     .then(count => { if (count) logger.info({ count }, "Split member names into first and last name"); })
     .catch((err) => logger.error({ err }, "Failed to backfill member first/last names"));
   startAuditPurgeScheduler(logger);
-  resumeInterruptedBulkEmails().catch((err) => logger.error({ err }, "Failed to resume interrupted bulk emails"));
-  startCampaignScheduler();
+  startEmailScheduler();
+});
+
+// Azure sends SIGTERM before it stops a server, for example after a release.
+process.once("SIGTERM", () => {
+  logger.info("Stopping: finishing the emails that are being sent");
+  void finishCurrentEmails().finally(() => process.exit(0));
 });

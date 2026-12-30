@@ -54,6 +54,7 @@ export const campaignInvitationsTable = pgTable("campaign_invitations", {
   emailKind:     text("email_kind").notNull().default("invitation"),  // invitation | reminder
   emailStatus:   text("email_status").notNull().default("pending"),   // pending | sending | sent | failed
   emailError:    text("email_error"),
+  emailClaimedAt: timestamp("email_claimed_at", { withTimezone: true }), // renewed while a server is sending it
   emailSentAt:   timestamp("email_sent_at", { withTimezone: true }),
   // Answers by question id. Null until the member responds.
   answers:       jsonb("answers").$type<Record<string, CampaignAnswer>>(),

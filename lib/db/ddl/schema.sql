@@ -510,6 +510,7 @@ CREATE TABLE "bulk_email_recipients" (
 	"status" text DEFAULT 'pending' NOT NULL,
 	"error" text,
 	"attempts" integer DEFAULT 0 NOT NULL,
+	"claimed_at" timestamp with time zone,
 	"sent_at" timestamp
 );
 
@@ -557,6 +558,7 @@ CREATE TABLE "campaign_invitations" (
 	"email_kind" text DEFAULT 'invitation' NOT NULL,
 	"email_status" text DEFAULT 'pending' NOT NULL,
 	"email_error" text,
+	"email_claimed_at" timestamp with time zone,
 	"email_sent_at" timestamp with time zone,
 	"answers" jsonb,
 	"responded_at" timestamp with time zone,

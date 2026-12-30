@@ -186,7 +186,7 @@ function printSchedule(teachers: Teacher[]) {
 </table>
 <div style="margin-top:32px;text-align:center;font-size:10px;color:#9ca3af;">Bhartiya Hindu Temple Gurukul &middot; 3671 Hyatts Rd, Powell, OH 43065 &middot; Confidential — Staff Use Only</div>
 <div style="margin-top:16px;text-align:center;">
-  <button onclick="window.print()" style="background:#7c3aed;color:white;border:none;padding:10px 24px;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;">🖨 Print / Save as PDF</button>
+  <button style="background:#7c3aed;color:white;border:none;padding:10px 24px;border-radius:8px;font-size:14px;font-weight:600;cursor:pointer;">🖨 Print / Save as PDF</button>
 </div>
 </body></html>`;
 
@@ -194,6 +194,8 @@ function printSchedule(teachers: Teacher[]) {
   if (!w) { toast.error("The browser blocked the print window. Allow pop-ups for this website and try again."); return; }
   w.document.write(html);
   w.document.close();
+  // Added here because the website's security rules do not run scripts written inside a page.
+  w.document.querySelector("button")?.addEventListener("click", () => w.print());
 }
 
 function fmtMin(min: number) {

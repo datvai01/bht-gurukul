@@ -1,5 +1,4 @@
 import express, { type Express } from "express";
-import cors from "cors";
 import pinoHttp from "pino-http";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -7,8 +6,11 @@ import router from "./routes";
 import { proxyHops } from "./lib/client-address";
 import { apiErrorHandler } from "./lib/failure";
 import { logger } from "./lib/logger";
+import { securityHeaders } from "./lib/security-headers";
 
 const app: Express = express();
+app.disable("x-powered-by");
+app.use(securityHeaders);
 
 // Lets req.ip be the visitor's address instead of the proxy's (see lib/client-address.ts).
 const hops = proxyHops();
@@ -36,7 +38,6 @@ app.use(
     },
   }),
 );
-app.use(cors());
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 

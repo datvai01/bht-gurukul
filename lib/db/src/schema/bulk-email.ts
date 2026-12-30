@@ -35,6 +35,7 @@ export const bulkEmailRecipientsTable = pgTable("bulk_email_recipients", {
   status:      text("status").notNull().default("pending"), // pending | sending | sent | failed
   error:       text("error"),
   attempts:    integer("attempts").notNull().default(0),
+  claimedAt:   timestamp("claimed_at", { withTimezone: true }), // renewed while a server is sending it
   sentAt:      timestamp("sent_at"),
 }, table => [
   uniqueIndex("bulk_email_recipients_email_key").on(table.bulkEmailId, table.email),
