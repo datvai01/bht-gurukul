@@ -2,8 +2,11 @@ import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { eventsTable } from "@workspace/db/schema";
 import { eq, asc } from "drizzle-orm";
+import { sendFailure, sendGone } from "../../lib/failure";
+import { missingValue } from "../../lib/required";
 
 const router: IRouter = Router();
+const REQUIRED = { title: "a title", date: "a date", time: "a time" };
 
 function mapEvent(e: typeof eventsTable.$inferSelect) {
   return {
@@ -24,14 +27,15 @@ router.get("/", async (req, res) => {
     const items = await db.select().from(eventsTable).orderBy(asc(eventsTable.date));
     res.json(items.map(mapEvent));
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch events");
-    res.status(500).json({ error: "Failed to fetch events" });
+    sendFailure(req, res, err, "The calendar events could not be loaded.");
   }
 });
 
 // POST /api/admin/events
 router.post("/", async (req, res) => {
   try {
+    const missing = missingValue(req.body, REQUIRED);
+    if (missing) return res.status(400).json({ error: missing });
     const { title, description, date, time, location, category, isRecurring } = req.body;
     const [item] = await db
       .insert(eventsTable)
@@ -39,14 +43,15 @@ router.post("/", async (req, res) => {
       .returning();
     res.json(mapEvent(item));
   } catch (err) {
-    req.log.error({ err }, "Failed to create event");
-    res.status(500).json({ error: "Failed to create event" });
+    sendFailure(req, res, err, "The event could not be added.");
   }
 });
 
 // PUT /api/admin/events/:id
 router.put("/:id", async (req, res) => {
   try {
+    const missing = missingValue(req.body, REQUIRED, true);
+    if (missing) return res.status(400).json({ error: missing });
     const id = parseInt(req.params.id);
     const { title, description, date, time, location, category, isRecurring } = req.body;
     const [item] = await db
@@ -54,10 +59,10 @@ router.put("/:id", async (req, res) => {
       .set({ title, description, date, time, location, category, isRecurring: Boolean(isRecurring) })
       .where(eq(eventsTable.id, id))
       .returning();
+    if (!item) return sendGone(res, "event");
     res.json(mapEvent(item));
   } catch (err) {
-    req.log.error({ err }, "Failed to update event");
-    res.status(500).json({ error: "Failed to update event" });
+    sendFailure(req, res, err, "The event could not be saved.");
   }
 });
 
@@ -68,8 +73,7 @@ router.delete("/:id", async (req, res) => {
     await db.delete(eventsTable).where(eq(eventsTable.id, id));
     res.json({ success: true });
   } catch (err) {
-    req.log.error({ err }, "Failed to delete event");
-    res.status(500).json({ error: "Failed to delete event" });
+    sendFailure(req, res, err, "The event could not be deleted.");
   }
 });
 

@@ -46,7 +46,7 @@ export function settingsProblem(row: EmailSettings | null): string | null {
   if (!row.smtpHost || !row.smtpUser || !row.fromEmail) return "SMTP host, username and sender email are required.";
   if (!row.smtpPasswordEncrypted) return "The SMTP password has not been entered.";
   if (decryptSmtpPassword(row.smtpPasswordEncrypted) === null) {
-    return "The saved SMTP password can no longer be read (SESSION_SECRET changed). Enter it again.";
+    return "The saved SMTP password can no longer be read, because the website's security key was changed. Enter the password again.";
   }
   return null;
 }

@@ -74,7 +74,7 @@ export async function startLoginChallenge(
   email: string,
 ): Promise<{ ok: true } | Failure> {
   const secret = process.env.SESSION_SECRET;
-  if (!secret) return { ok: false, status: 500, error: "Sign-in is unavailable because server configuration is incomplete." };
+  if (!secret) return { ok: false, status: 500, error: "Sign-in is not available because the website is not fully set up. Please contact the administrator." };
 
   const key = challengeKey(kind, accountId);
   const token = randomBytes(32).toString("base64url");
@@ -132,7 +132,7 @@ export async function verifyLoginChallenge(
   code: unknown,
 ): Promise<{ ok: true; accountId: number } | Failure> {
   const secret = process.env.SESSION_SECRET;
-  if (!secret) return { ok: false, status: 500, error: "Sign-in is unavailable because server configuration is incomplete." };
+  if (!secret) return { ok: false, status: 500, error: "Sign-in is not available because the website is not fully set up. Please contact the administrator." };
   const restart: Failure = { ok: false, status: 401, error: "Your sign-in code has expired. Please sign in again." };
 
   const cookie = readCookie(req, kind);

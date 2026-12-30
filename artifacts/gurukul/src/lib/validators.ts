@@ -57,14 +57,17 @@ export function validateMemberPhone(v: string, required = true): string {
 
 /**
  * Formats a member/parent phone as the user types: +91 XXXXX XXXXX for India,
- * (XXX) XXX-XXXX otherwise.
+ * (XXX) XXX-XXXX otherwise. "+" and "+9" are kept so that +91 can be typed by hand.
  */
 export function formatMemberPhone(raw: string): string {
+  const digits = raw.replace(/\D/g, "");
   if (isIndiaPhone(raw)) {
-    const local = raw.replace(/\D/g, "").slice(2, 12);
+    const local = digits.slice(2, 12);
     return `+91 ${local.slice(0, 5)}${local.length > 5 ? ` ${local.slice(5)}` : ""}`.trimEnd();
   }
-  return formatUSPhone(raw);
+  if (raw.trim().startsWith("+") && ["", "9", "1"].includes(digits)) return `+${digits}`;
+  // A leading 1 is the US country code; no area code starts with 1.
+  return formatUSPhone(digits.startsWith("1") && (digits.length === 11 || raw.trim().startsWith("+")) ? digits.slice(1) : digits);
 }
 
 /**

@@ -6,6 +6,7 @@ import {
   Users, BookOpen, Loader2, ChevronDown, ChevronRight,
   GraduationCap, Phone, Mail, CalendarDays, Search, X,
 } from "lucide-react";
+import { showLoadError } from "@/lib/errors";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -74,7 +75,7 @@ function LevelRow({
         const data = await adminApi.courses.levelStudents(level.id);
         setStudents(data as LevelStudent[]);
         setStudentsFetched(true);
-      } catch { /* silent */ }
+      } catch (err) { showLoadError(err, "The students in this class could not be loaded."); }
       finally { setLoadingStudents(false); }
     }
   }, [expanded, level.id, studentsFetched]);
@@ -266,6 +267,7 @@ export default function CoursesAdmin() {
   useEffect(() => {
     adminApi.courses.list()
       .then((d) => setCourses(d as AdminCourse[]))
+      .catch(err => showLoadError(err, "The courses could not be loaded."))
       .finally(() => setLoading(false));
   }, []);
 
@@ -283,7 +285,7 @@ export default function CoursesAdmin() {
       }
       setAllStudents(flat);
       setAllStudentsLoaded(true);
-    } catch { /* silent */ }
+    } catch (err) { showLoadError(err, "The students could not be loaded for searching."); }
     finally { setSearchLoading(false); }
   }, [courses, allStudentsLoaded]);
 

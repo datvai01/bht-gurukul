@@ -309,7 +309,7 @@ test("bulk update: updates, clears, additions and skipped errors are reviewed, t
   set(members, 3, { "First Name": "Newbie", "Last Name": last, Email: { text: `newbie.${TAG}@example.com`, hyperlink: "mailto:x@example.com" }, Phone: Number(added), "Membership Year": YEAR });
   set(members, 4, { "First Name": "Broken", "Last Name": last, Email: "not-an-email", Phone: member.phone });
   set(students, 2, { Grade: "5th grade", "Date of Birth": "5/20/2016" });
-  set(students, 3, { "Member Phone": Number(added), "First Name": "Kid", "Last Name": last, "Date of Birth": new Date(Date.UTC(2017, 1, 3)), Grade: "2", "Primary Parent": "mother" });
+  set(students, 3, { "Member Phone": Number(added), "First Name": "Kid", "Last Name": last, "Date of Birth": new Date(Date.UTC(2017, 1, 3)), Grade: "2", "Primary Parent": "mother", "Returning Student": "Yes" });
   set(students, 4, { "First Name": "Orphan", "Last Name": last, "Date of Birth": "2017-02-03", Grade: "2nd", "Primary Parent": "Mother" });
   const file = await bytes(workbook);
 
@@ -342,6 +342,7 @@ test("bulk update: updates, clears, additions and skipped errors are reviewed, t
   assert.match(newbie.member_code, /^MEM-\d{4}-\d{4,}$/);
   const [kid] = await q("SELECT * FROM students WHERE member_id = $1", [newbie.id]);
   assert.deepEqual([kid.name, kid.dob, kid.grade, kid.primary_member_role, kid.mother_phone], [`Kid ${last}`, "2017-02-03", "2nd", "mother", added]);
+  assert.equal(kid.is_new_student, false); // no new-student supplies fee
   const [student] = await q("SELECT grade, dob FROM students WHERE student_code = $1", [code]);
   assert.deepEqual([student.grade, student.dob], ["5th", "2016-05-20"]);
   assert.equal((await q("SELECT 1 FROM members WHERE first_name = 'Broken' AND last_name = $1", [last])).length, 0);

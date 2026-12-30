@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { AlertCircle, Lock, User, BookOpen, Home, RefreshCw, Mail, ArrowLeft } from "lucide-react";
+import { errorMessage } from "@/lib/errors";
 
 // ── Simple Math CAPTCHA ────────────────────────────────────────────────────────
 
@@ -99,7 +100,7 @@ export default function AdminLogin() {
       setCodeSent(await login(credential.trim(), secret));
       setCode("");
     } catch (err: any) {
-      setError(err?.message ?? "Login failed. Please try again.");
+      setError(errorMessage(err, "You could not be signed in."));
     } finally {
       setLoading(false);
     }
@@ -119,7 +120,7 @@ export default function AdminLogin() {
       if (err?.status === 429 || /sign in again/i.test(err?.message ?? "")) {
         startOver();
       }
-      setError(err?.message ?? "Verification failed. Please try again.");
+      setError(errorMessage(err, "Your code could not be checked."));
     } finally {
       setLoading(false);
     }
@@ -135,7 +136,7 @@ export default function AdminLogin() {
       setCode("");
       setNotice(`A new code was sent to ${result.maskedEmail}.`);
     } catch (err: any) {
-      setError(err?.message ?? "Could not send a new code.");
+      setError(errorMessage(err, "A new code could not be sent."));
     } finally {
       setLoading(false);
     }

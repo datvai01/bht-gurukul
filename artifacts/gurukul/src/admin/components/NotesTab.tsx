@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { StickyNote, Plus, Palette, Check, X, Pencil, Trash2, Loader2 } from "lucide-react";
 import { adminApi } from "@/lib/adminApi";
-import { toast } from "sonner";
+import { showError, showLoadError } from "@/lib/errors";
 
 type Note = {
   id: number;
@@ -55,7 +55,7 @@ export default function NotesTab({ standalone = false }: { standalone?: boolean 
     try {
       const data = await adminApi.teacherNotes.list();
       setNotes(data as Note[]);
-    } catch { toast.error("Failed to load notes"); }
+    } catch (err) { showLoadError(err, "Your notes could not be loaded."); }
     finally   { setLoading(false); }
   }, []);
 
@@ -68,7 +68,7 @@ export default function NotesTab({ standalone = false }: { standalone?: boolean 
       await adminApi.teacherNotes.create({ content: draft.trim(), date: noteDate, color });
       setDraft("");
       await load();
-    } catch { toast.error("Failed to save note"); }
+    } catch (err) { showError(err, "The note could not be saved."); }
     finally { setSaving(false); }
   }
 
@@ -85,7 +85,7 @@ export default function NotesTab({ standalone = false }: { standalone?: boolean 
       await adminApi.teacherNotes.update(id, { content: editContent.trim(), color: editColor });
       setEditingId(null);
       await load();
-    } catch { toast.error("Failed to save"); }
+    } catch (err) { showError(err, "The note could not be saved."); }
     finally { setEditSaving(false); }
   }
 
@@ -94,7 +94,7 @@ export default function NotesTab({ standalone = false }: { standalone?: boolean 
     try {
       await adminApi.teacherNotes.remove(id);
       await load();
-    } catch { toast.error("Failed to delete"); }
+    } catch (err) { showError(err, "The note could not be deleted."); }
   }
 
   const dateGroups = useMemo(() => {

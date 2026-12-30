@@ -7,6 +7,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { adminApi, type DeletionPlan } from "@/lib/adminApi";
+import { errorMessage } from "@/lib/errors";
 
 // Deleting a member deletes their students; deleting a student deletes the member once no other
 // child is linked. The server works out the exact list, which staff see before confirming.
@@ -30,7 +31,7 @@ export function DeleteRecordsDialog({ memberIds, studentCodes, onClose, onDelete
     setPlan(null);
     adminApi.records.previewDelete({ memberIds, studentCodes, deleteLinkedMembers })
       .then(next => { if (!cancelled) setPlan(next); })
-      .catch(err => { if (!cancelled) setError(err instanceof Error ? err.message : "Could not check what will be deleted."); });
+      .catch(err => { if (!cancelled) setError(errorMessage(err, "We could not check what will be deleted.")); });
     return () => { cancelled = true; };
   }, [memberIds, studentCodes, deleteLinkedMembers, review]);
 
@@ -47,7 +48,7 @@ export function DeleteRecordsDialog({ memberIds, studentCodes, onClose, onDelete
       toast.success(`Deleted ${count(result.deletedMembers, "member")} and ${count(result.deletedStudents, "student")}`);
       onDeleted();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not delete these records.");
+      setError(errorMessage(err, "The records could not be deleted."));
       if ((err as { status?: number }).status === 409) { setTyped(""); setReview(n => n + 1); }
     } finally {
       setDeleting(false);

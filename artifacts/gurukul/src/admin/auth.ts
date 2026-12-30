@@ -1,4 +1,5 @@
 import type { UserRole } from "./rbac";
+import { apiFetch, failureFrom } from "@/lib/errors";
 
 export interface AuthUser {
   id?:               number;
@@ -36,7 +37,7 @@ export async function adminLogin(credential: string, secret: string): Promise<Lo
   const isPhone = /^\d{10}$/.test(clean);
 
   // Step 1 — Admin login
-  const adminRes = await fetch("/api/auth/admin-login", {
+  const adminRes = await apiFetch("/api/auth/admin-login", {
     method:  "POST",
     headers: { "Content-Type": "application/json" },
     body:    JSON.stringify({ credential: credential.trim(), secret }),
@@ -54,37 +55,32 @@ export async function adminLogin(credential: string, secret: string): Promise<Lo
   }
 
   // Surface the admin login error
-  const body = await adminRes.json().catch(() => ({}));
-  throw new Error(body.error ?? "Login failed.");
+  throw await failureFrom(adminRes);
 }
 
 // ── PIN step for teachers / assistants: emails the code and returns the masked address ──
 async function requestPinLogin(phone: string, pin: string): Promise<string> {
-  const res = await fetch("/api/auth/pin-login", {
+  const res = await apiFetch("/api/auth/pin-login", {
     method:  "POST",
     headers: { "Content-Type": "application/json" },
     body:    JSON.stringify({ phone, pin }),
     credentials: "same-origin",
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data.error ?? "Login failed.");
+  if (!res.ok) throw await failureFrom(res);
+  const data = await res.json();
   return data.maskedEmail;
 }
 
 // ── Emailed sign-in code ──────────────────────────────────────────────────────
 export async function verifyLoginCode(kind: AccountKind, code: string): Promise<AuthUser> {
-  const res = await fetch(kind === "admin" ? "/api/auth/admin-login/verify" : "/api/auth/pin-login/verify", {
+  const res = await apiFetch(kind === "admin" ? "/api/auth/admin-login/verify" : "/api/auth/pin-login/verify", {
     method:  "POST",
     headers: { "Content-Type": "application/json" },
     body:    JSON.stringify({ code: code.trim() }),
     credentials: "same-origin",
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const error = new Error(data.error ?? "Verification failed.");
-    Object.assign(error, { status: res.status });
-    throw error;
-  }
+  if (!res.ok) throw await failureFrom(res);
+  const data = await res.json();
   const user: AuthUser = {
     id:               data.id,
     email:            data.email || undefined,
@@ -104,22 +100,19 @@ export async function verifyLoginCode(kind: AccountKind, code: string): Promise<
 // ── Change my own PIN ─────────────────────────────────────────────────────────
 // The server takes the account from the session cookie.
 export async function changePin(currentPin: string, newPin: string): Promise<void> {
-  const res = await fetch("/api/auth/change-pin", {
+  const res = await apiFetch("/api/auth/change-pin", {
     method:  "POST",
     headers: { "Content-Type": "application/json" },
     body:    JSON.stringify({ currentPin, newPin }),
     credentials: "same-origin",
   });
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}));
-    throw new Error(body.error ?? "Failed to change PIN.");
-  }
+  if (!res.ok) throw await failureFrom(res);
 }
 
 // ── Session helpers ────────────────────────────────────────────────────────────
 export async function adminLogout(): Promise<void> {
-  const response = await fetch("/api/auth/admin-logout", { method: "POST", credentials: "same-origin" });
-  if (!response.ok) throw new Error("Could not sign out. Please try again.");
+  const response = await apiFetch("/api/auth/admin-logout", { method: "POST", credentials: "same-origin" });
+  if (!response.ok) throw await failureFrom(response);
   localStorage.removeItem(AUTH_KEY);
   localStorage.removeItem("gurukul_admin_auth");
 }

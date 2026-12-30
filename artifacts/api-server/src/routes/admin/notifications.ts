@@ -3,6 +3,7 @@ import { db } from "@workspace/db";
 import { parentNotificationsTable, teachersTable, teacherAssignmentsTable } from "@workspace/db/schema";
 import { eq, desc, isNull, or, inArray } from "drizzle-orm";
 import { staffOf } from "../../lib/staff-session";
+import { sendGone } from "../../lib/failure";
 
 const router = Router();
 
@@ -59,7 +60,7 @@ router.post("/", async (req, res) => {
   };
 
   if (!title || !message || !createdBy) {
-    return res.status(400).json({ error: "title, message, and createdBy are required" });
+    return res.status(400).json({ error: "Enter a title and a message." });
   }
 
   const [row] = await db
@@ -84,7 +85,7 @@ router.patch("/:id/status", async (req, res) => {
   const id     = Number(req.params.id);
   const { status } = req.body as { status: "Draft" | "Published" | "Sent" };
 
-  if (!status) return res.status(400).json({ error: "status is required" });
+  if (!status) return res.status(400).json({ error: "Choose a status for this notification." });
 
   const [row] = await db
     .update(parentNotificationsTable)
@@ -95,7 +96,7 @@ router.patch("/:id/status", async (req, res) => {
     .where(eq(parentNotificationsTable.id, id))
     .returning();
 
-  if (!row) return res.status(404).json({ error: "Notification not found" });
+  if (!row) return sendGone(res, "notification");
   return res.json(row);
 });
 

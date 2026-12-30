@@ -2,8 +2,11 @@ import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { announcementsTable } from "@workspace/db/schema";
 import { eq, desc } from "drizzle-orm";
+import { sendFailure, sendGone } from "../../lib/failure";
+import { missingValue } from "../../lib/required";
 
 const router: IRouter = Router();
+const REQUIRED = { title: "a title", content: "the announcement text", publishDate: "the date to publish it" };
 
 function mapAnnouncement(a: typeof announcementsTable.$inferSelect) {
   return {
@@ -27,14 +30,15 @@ router.get("/", async (req, res) => {
       .orderBy(desc(announcementsTable.createdAt));
     res.json(items.map(mapAnnouncement));
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch announcements");
-    res.status(500).json({ error: "Failed to fetch announcements" });
+    sendFailure(req, res, err, "The announcements could not be loaded.");
   }
 });
 
 // POST /api/admin/announcements
 router.post("/", async (req, res) => {
   try {
+    const missing = missingValue(req.body, REQUIRED);
+    if (missing) return res.status(400).json({ error: missing });
     const { title, content, category, publishDate, expiryDate, isActive, isUrgent } = req.body;
     const [item] = await db
       .insert(announcementsTable)
@@ -50,14 +54,15 @@ router.post("/", async (req, res) => {
       .returning();
     res.json(mapAnnouncement(item));
   } catch (err) {
-    req.log.error({ err }, "Failed to create announcement");
-    res.status(500).json({ error: "Failed to create announcement" });
+    sendFailure(req, res, err, "The announcement could not be added.");
   }
 });
 
 // PUT /api/admin/announcements/:id
 router.put("/:id", async (req, res) => {
   try {
+    const missing = missingValue(req.body, REQUIRED, true);
+    if (missing) return res.status(400).json({ error: missing });
     const id = parseInt(req.params.id);
     const { title, content, category, publishDate, expiryDate, isActive, isUrgent } = req.body;
     const [item] = await db
@@ -73,10 +78,10 @@ router.put("/:id", async (req, res) => {
       })
       .where(eq(announcementsTable.id, id))
       .returning();
+    if (!item) return sendGone(res, "announcement");
     res.json(mapAnnouncement(item));
   } catch (err) {
-    req.log.error({ err }, "Failed to update announcement");
-    res.status(500).json({ error: "Failed to update announcement" });
+    sendFailure(req, res, err, "The announcement could not be saved.");
   }
 });
 
@@ -88,16 +93,16 @@ router.patch("/:id/toggle", async (req, res) => {
       .select()
       .from(announcementsTable)
       .where(eq(announcementsTable.id, id));
-    if (!current) return res.status(404).json({ error: "Not found" });
+    if (!current) return sendGone(res, "announcement");
     const [item] = await db
       .update(announcementsTable)
       .set({ isActive: !current.isActive })
       .where(eq(announcementsTable.id, id))
       .returning();
+    if (!item) return sendGone(res, "announcement");
     res.json(mapAnnouncement(item));
   } catch (err) {
-    req.log.error({ err }, "Failed to toggle announcement");
-    res.status(500).json({ error: "Failed to toggle announcement" });
+    sendFailure(req, res, err, "The announcement could not be switched on or off.");
   }
 });
 
@@ -108,8 +113,7 @@ router.delete("/:id", async (req, res) => {
     await db.delete(announcementsTable).where(eq(announcementsTable.id, id));
     res.json({ success: true });
   } catch (err) {
-    req.log.error({ err }, "Failed to delete announcement");
-    res.status(500).json({ error: "Failed to delete announcement" });
+    sendFailure(req, res, err, "The announcement could not be deleted.");
   }
 });
 

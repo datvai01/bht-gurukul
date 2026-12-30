@@ -63,6 +63,7 @@ export const STUDENT_COLUMNS: ColumnGuide[] = [
   { key: "fatherEmail", header: "Father Email", required: false, guide: "A valid email address.", example: "rahul@example.com" },
   { key: "fatherEmployer", header: "Father Employer", required: false, guide: "Optional.", example: "IBM" },
   { key: "active", header: "Active", required: false, guide: "Yes or No. New students are active.", example: "Yes", kind: "yesno" },
+  { key: "returning", header: "Returning Student", required: false, guide: "Yes if the student attended Gurukul before. A returning student is not charged the new-student Bag & Supplies fee. Blank means a new student.", example: "Yes", kind: "yesno" },
 ];
 
 export const GENERAL_GUIDELINES = [

@@ -13,6 +13,7 @@ import { eq, isNotNull, sql, desc } from "drizzle-orm";
 import { adminAttemptKey, clearAttempts, startAttempt, throttleMessage } from "../../lib/login-throttle";
 import { contactKey, parentContacts, parentEmployers, type ParentContact } from "../../lib/message-recipients";
 import { staffOf, type Staff } from "../../lib/staff-session";
+import { sendFailure, sendGone } from "../../lib/failure";
 
 const router: IRouter = Router();
 
@@ -55,8 +56,7 @@ router.get("/recipients", async (req, res) => {
     const contacts = await parentContacts(staffOf(req)!, { course, curricYear, employer });
     return res.json([...contacts.values()].map(({ studentIds: _ids, courses: _courses, ...contact }) => contact));
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch recipients");
-    return res.status(500).json({ error: "Failed to fetch recipients" });
+    return sendFailure(req, res, err, "The recipients could not be loaded.");
   }
 });
 
@@ -66,8 +66,7 @@ router.get("/employers", async (req, res) => {
   try {
     return res.json(await parentEmployers(staffOf(req)!));
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch employers");
-    return res.status(500).json({ error: "Failed to fetch employers" });
+    return sendFailure(req, res, err, "The employer list could not be loaded.");
   }
 });
 
@@ -88,7 +87,7 @@ router.post("/send", async (req, res) => {
   const sentBy = sender.email ?? sender.name;
 
   if (!subject || !message) {
-    return res.status(400).json({ error: "Subject and body are required." });
+    return res.status(400).json({ error: "Enter a subject and a message." });
   }
   if (audience !== "parents" && audience !== "teachers" && audience !== "both") {
     return res.status(400).json({ error: "Choose parents, teachers or both." });
@@ -115,17 +114,16 @@ router.post("/send", async (req, res) => {
         .filter(teacher => teacher.email?.trim());
       const chosen = reachable.filter(teacher => ticked.has(teacher.id));
       if (chosen.length !== ticked.size) {
-        return res.status(400).json({ error: "Some of the selected teachers cannot receive messages. Reload the page and try again." });
+        return res.status(400).json({ error: "Some of the staff you selected have no email address on file or were removed. Refresh the page and select again." });
       }
       teacherTotal = chosen.length;
       if (chosen.length < reachable.length) teacherEmails = chosen.map(teacher => teacher.email.trim()).join(",");
     }
   } catch (err) {
-    req.log.error({ err }, "Failed to resolve message recipients");
-    return res.status(500).json({ error: "Failed to send message." });
+    return sendFailure(req, res, err, "The message could not be sent.");
   }
   const total = parents.length + teacherTotal;
-  if (!total) return res.status(400).json({ error: "No recipients selected." });
+  if (!total) return res.status(400).json({ error: "Select at least one person to send the message to." });
   // Without this, "both" with no teacher ticked would be stored as "every teacher".
   const audienceType = !teacherTotal ? "parents" : !parents.length ? "teachers" : "both";
 
@@ -143,14 +141,14 @@ router.post("/send", async (req, res) => {
     // Hard cap — system must not exceed TOTAL_CAP messages at any time
     if (Number(totalCount) >= TOTAL_CAP) {
       return res.status(429).json({
-        error: `Message cap reached — the system holds a maximum of ${TOTAL_CAP} messages. Please delete old messages from History before sending new ones.`,
+        error: `The message history is full: it holds at most ${TOTAL_CAP} messages. Delete old messages from History, then send this one again.`,
       });
     }
 
     // Daily rate limit — max DAILY_LIMIT messages per rolling 24-hour window
     if (Number(todayCount) >= DAILY_LIMIT) {
       return res.status(429).json({
-        error: `Daily message limit reached (${DAILY_LIMIT} messages per 24 hours). Please wait before sending more.`,
+        error: `${DAILY_LIMIT} messages have already been sent in the last 24 hours, which is the daily limit. Please send this one tomorrow.`,
       });
     }
   } catch {
@@ -163,11 +161,11 @@ router.post("/send", async (req, res) => {
     const secret = text(body.secondaryAdminSecret);
     if (!credential || !secret) {
       return res.status(403).json({
-        error: "Additional admin verification required when sending to more than 10 parents.",
+        error: "A message to more than 10 parents needs a second administrator to approve it. Ask them to enter their sign-in details.", code: "second-approval",
       });
     }
     const problem = await secondApprovalError(sender, credential, secret);
-    if (problem) return res.status(403).json({ error: problem });
+    if (problem) return res.status(403).json({ error: problem, code: "second-approval" });
   }
 
   // Shown to parents as a label, so only a course the recipients really attend is kept.
@@ -213,15 +211,14 @@ router.post("/send", async (req, res) => {
       message: `Message delivered to ${total} recipient${total !== 1 ? "s" : ""} in-portal.`,
     });
   } catch (err) {
-    req.log.error({ err }, "Failed to save in-app message");
-    return res.status(500).json({ error: "Failed to send message." });
+    return sendFailure(req, res, err, "The message could not be sent.");
   }
 });
 
 // ─── GET /api/admin/messaging/messages ───────────────────────────────────────
 // Returns all sent in-app messages (admin history view)
 
-router.get("/messages", async (_req, res) => {
+router.get("/messages", async (req, res) => {
   try {
     const msgs = await db
       .select()
@@ -230,14 +227,14 @@ router.get("/messages", async (_req, res) => {
       .limit(100);
     return res.json(msgs);
   } catch (err) {
-    return res.status(500).json({ error: "Failed to fetch messages" });
+    return sendFailure(req, res, err, "The messages could not be loaded.");
   }
 });
 
 // ─── GET /api/admin/messaging/daily-stats ────────────────────────────────────
 // Returns today's send count, the daily cap, total stored count, and total cap.
 
-router.get("/daily-stats", async (_req, res) => {
+router.get("/daily-stats", async (req, res) => {
   const DAILY_LIMIT = 10;
   const TOTAL_CAP   = 100;
   try {
@@ -254,7 +251,7 @@ router.get("/daily-stats", async (_req, res) => {
       totalLimit:    TOTAL_CAP,
     });
   } catch (err) {
-    return res.status(500).json({ error: "Failed to fetch daily stats" });
+    return sendFailure(req, res, err, "The number of messages sent today could not be loaded.");
   }
 });
 
@@ -263,14 +260,14 @@ router.get("/daily-stats", async (_req, res) => {
 
 router.delete("/messages/:id", async (req, res) => {
   const id = parseInt(req.params.id, 10);
-  if (isNaN(id)) return res.status(400).json({ error: "Invalid id" });
+  if (isNaN(id)) return res.status(400).json({ error: "This message could not be found. Refresh the page and try again." });
 
   try {
     const [deleted] = await db
       .delete(adminMessagesTable)
       .where(eq(adminMessagesTable.id, id))
       .returning();
-    if (!deleted) return res.status(404).json({ error: "Message not found" });
+    if (!deleted) return sendGone(res, "message");
 
     await writeAudit(req, {
       moduleName: "Communication Hub",
@@ -281,8 +278,7 @@ router.delete("/messages/:id", async (req, res) => {
     });
     return res.json({ success: true });
   } catch (err) {
-    req.log.error({ err }, "Failed to delete sent message");
-    return res.status(500).json({ error: "Failed to delete message" });
+    return sendFailure(req, res, err, "The message could not be deleted.");
   }
 });
 
@@ -310,14 +306,14 @@ router.get("/teacher-inbox", async (req, res) => {
 
     return res.json(filtered);
   } catch (err) {
-    return res.status(500).json({ error: "Failed to fetch teacher messages" });
+    return sendFailure(req, res, err, "Your messages could not be loaded.");
   }
 });
 
 // ─── GET /api/admin/messaging/inbox ──────────────────────────────────────────
 // Contact-form submissions from the public Contact Us page
 
-router.get("/inbox", async (_req, res) => {
+router.get("/inbox", async (req, res) => {
   try {
     const messages = await db
       .select({
@@ -335,7 +331,7 @@ router.get("/inbox", async (_req, res) => {
       .limit(200);
     return res.json(messages);
   } catch (err) {
-    return res.status(500).json({ error: "Failed to fetch inbox" });
+    return sendFailure(req, res, err, "The inbox could not be loaded.");
   }
 });
 
@@ -343,12 +339,12 @@ router.get("/inbox", async (_req, res) => {
 
 router.patch("/inbox/:id/read", async (req, res) => {
   const id = parseInt(req.params.id, 10);
-  if (isNaN(id)) return res.status(400).json({ error: "Invalid id" });
+  if (isNaN(id)) return res.status(400).json({ error: "This message could not be found. Refresh the page and try again." });
   try {
     await db.update(contactsTable).set({ isRead: true }).where(eq(contactsTable.id, id));
     return res.json({ success: true });
   } catch (err) {
-    return res.status(500).json({ error: "Failed to mark as read" });
+    return sendFailure(req, res, err, "The message could not be marked as read.");
   }
 });
 
@@ -356,12 +352,12 @@ router.patch("/inbox/:id/read", async (req, res) => {
 
 router.delete("/inbox/:id", async (req, res) => {
   const id = parseInt(req.params.id, 10);
-  if (isNaN(id)) return res.status(400).json({ error: "Invalid id" });
+  if (isNaN(id)) return res.status(400).json({ error: "This message could not be found. Refresh the page and try again." });
   try {
     await db.delete(contactsTable).where(eq(contactsTable.id, id));
     return res.json({ success: true });
   } catch (err) {
-    return res.status(500).json({ error: "Failed to delete message" });
+    return sendFailure(req, res, err, "The message could not be deleted.");
   }
 });
 

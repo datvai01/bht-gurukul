@@ -5,6 +5,7 @@ import path from "path";
 import { fileURLToPath } from "url";
 import router from "./routes";
 import { proxyHops } from "./lib/client-address";
+import { apiErrorHandler } from "./lib/failure";
 import { logger } from "./lib/logger";
 
 const app: Express = express();
@@ -48,6 +49,10 @@ app.use("/api", (_req, res, next) => {
 });
 
 app.use("/api", router);
+app.use("/api", (_req, res) => {
+  res.status(404).json({ error: "This feature could not be found. The website may have been updated: refresh the page and try again." });
+});
+app.use("/api", apiErrorHandler);
 
 // In production, serve the built frontend and handle SPA fallback
 if (process.env.NODE_ENV === "production") {

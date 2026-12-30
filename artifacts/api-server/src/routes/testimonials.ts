@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { testimonialsTable } from "@workspace/db/schema";
 import { eq, asc } from "drizzle-orm";
+import { sendFailure } from "../lib/failure";
 
 const router: IRouter = Router();
 
@@ -22,7 +23,7 @@ router.get("/", async (req, res) => {
       avatarColor: r.avatarColor,
     })));
   } catch (err) {
-    res.status(500).json({ error: "Failed to fetch testimonials" });
+    sendFailure(req, res, err, "The testimonials could not be loaded.");
   }
 });
 

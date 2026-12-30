@@ -3,18 +3,17 @@ import { adminApi, type CurrentRegistrationSummary, type RegistrationBalance } f
 import { membershipEndYear, membershipExpiryLabel, membershipStatus, PERMANENT_MEMBERSHIP_YEAR, templeYear } from "@/lib/membership";
 import { type PrimaryMemberRole } from "@/lib/primary-member";
 import { POLICIES_URL } from "@/lib/policies";
+import { TimingConflictNotice } from "@/components/registration/TimingConflictNotice";
 import {
   AddressFields, EMPTY_ADDRESS, formatAddressParts, isCompleteAddress, parseAddress, validateAddressParts,
   type AddressErrors, type AddressParts,
 } from "@/components/registration/AddressFields";
 import {
-  validateUSPhone as _validateUSPhone,
   validateEmail as _validateEmail,
   validatePersonName as _validatePersonName,
   validateAddress as _validateAddress,
   validateMemberPhone as _validateMemberPhone,
   formatMemberPhone,
-  formatUSPhone,
 } from "@/lib/validators";
 import {
   Loader2, Plus, Trash2, BookOpen, GraduationCap, Users,
@@ -23,6 +22,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
+import { apiFetch, errorMessage, failureFrom, showError, showLoadError } from "@/lib/errors";
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -134,11 +134,11 @@ function validateDob(v: string, minimumAge: number, sessionStart: string): strin
 function validateAddress(v: string): string { return _validateAddress(v); }
 
 function validateLookupInput(v: string): string {
-  return _validateUSPhone(v, true);
+  return _validateMemberPhone(v, true);
 }
 
 function isMemberNotFoundError(error: unknown): boolean {
-  return error instanceof Error && /^no member found with that phone number\.?$/i.test(error.message.trim());
+  return errorCode(error) === "member-not-found";
 }
 
 function errorStatus(error: unknown): number | undefined {
@@ -151,8 +151,7 @@ function errorCode(error: unknown): string | undefined {
 
 // The verified registration session (60 minutes) has expired or was lost.
 function isAccessExpired(error: unknown): boolean {
-  const status = errorStatus(error);
-  return status === 401 || (status === 403 && error instanceof Error && /verify member access/i.test(error.message));
+  return errorStatus(error) === 401 || errorCode(error) === "verify-again";
 }
 
 function formatRegistrationDate(value: string): string {
@@ -179,7 +178,8 @@ function focusFirstFieldError() {
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type MetaSection  = { id: number; sectionName: string };
-type MetaLevel    = { id: number; levelNumber: number; className: string; sections: MetaSection[] };
+// full: every place in the level is taken for the registration year.
+type MetaLevel    = { id: number; levelNumber: number; className: string; full?: boolean; sections: MetaSection[] };
 // schedule: the subject's class timing, set by the administrator and shared by all levels.
 export type MetaCourse = { id: number; name: string; icon: string; fee?: number | null; schedule?: string; ageGroup?: string | null; levels: MetaLevel[] };
 
@@ -397,9 +397,11 @@ type Props = {
   onBack?:   () => void;
   submitLabel?: string;
   adminMode?: boolean;
+  /** Staff only: look up this member and select this student when the form opens. */
+  startWith?: { memberPhone: string; studentCode: string };
 };
 
-export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Register Student", adminMode = false }: Props) {
+export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Register Student", adminMode = false, startWith }: Props) {
   // ── Course meta ──
   const [meta, setMeta]       = useState<Meta | null>(null);
   const [loading, setLoading] = useState(true);
@@ -442,6 +444,9 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
   // Student step: details are validated (age + duplicate checks) before course selection opens.
   const [detailsConfirmed, setDetailsConfirmed] = useState(false);
   const [checkingDetails, setCheckingDetails] = useState(false);
+  // The same name and date of birth is on file under another member. Only staff may confirm it is a different student.
+  const [possibleDuplicate, setPossibleDuplicate] = useState("");
+  const [differentStudent, setDifferentStudent] = useState("");
   const [matchedStudentCode, setMatchedStudentCode] = useState<string | null>(null);
   const [matchedStudentNotice, setMatchedStudentNotice] = useState("");
   const [alreadyRegistered, setAlreadyRegistered] = useState<CurrentRegistrationSummary | null>(null);
@@ -486,7 +491,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
       toast.success("Membership renewed — you may now continue.");
     } catch (err) {
       if (isAccessExpired(err) && handleAccessExpired()) return;
-      toast.error((err as Error).message ?? "Renewal failed");
+      showError(err, "The membership could not be renewed.");
     } finally {
       setRenewingMember(false);
     }
@@ -512,7 +517,6 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
   const [dob,         setDob]         = useState("");
   const [grade,       setGrade]       = useState("");
   const [curricYear,  setCurricYear]  = useState("");
-  const [isNew,       setIsNew]       = useState(true);
 
   // ── Registration window (loaded from /api/settings) ──────────────────────────
   const [registrationOpen, setRegistrationOpen] = useState<boolean | null>(null);
@@ -569,14 +573,14 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
   useEffect(() => {
     adminApi.students.meta()
       .then((d) => setMeta(d as Meta))
-      .catch(() => toast.error("Failed to load course data"))
+      .catch(err => showLoadError(err, "The list of courses could not be loaded."))
       .finally(() => setLoading(false));
   }, []);
 
   useEffect(() => {
-    fetch("/api/settings")
-      .then(r => {
-        if (!r.ok) throw new Error("Settings request failed");
+    apiFetch("/api/settings")
+      .then(async r => {
+        if (!r.ok) throw await failureFrom(r);
         return r.json();
       })
       .then((s: Record<string, string>) => {
@@ -592,7 +596,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
         setRegistrationOpenDate(rod);
         setRegistrationCloseDate(rcd);
         if (!rcy) {
-          setRegistrationSettingsError("The registration curriculum year is not configured in Settings.");
+          setRegistrationSettingsError(adminMode ? "The registration school year has not been set. Set it in Settings." : "Registration is not ready yet because the school year has not been set. Please contact the administration.");
           setRegistrationOpen(false);
           return;
         }
@@ -601,7 +605,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
         const ssd = s.session_start_date?.trim() || "";
         setSessionStartDate(/^\d{4}-\d{2}-\d{2}$/.test(ssd) ? ssd : "");
         if (!/^\d{4}-\d{2}-\d{2}$/.test(ssd) && !adminMode) {
-          setRegistrationSettingsError("The session start date is not configured in Settings. Please contact the administration for assistance.");
+          setRegistrationSettingsError("Registration is not ready yet because the first day of classes has not been set. Please contact the administration.");
           setRegistrationOpen(false);
           return;
         }
@@ -613,8 +617,8 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
           setRegistrationOpen(false); // no window configured → closed
         }
       })
-      .catch(() => {
-        setRegistrationSettingsError("Registration settings could not be loaded. Please try again later.");
+      .catch(err => {
+        setRegistrationSettingsError(errorMessage(err, "The registration page could not be loaded."));
         setRegistrationOpen(false);
       });
   }, []); // adminMode is a stable prop — safe with empty deps
@@ -821,9 +825,12 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
   }
 
   // ── Student details → course selection: age, duplicate student and duplicate registration checks ──
-  async function continueToCourses() {
+  const studentIdentity = `${firstName.trim()}|${lastName.trim()}|${dob}`.toLowerCase();
+
+  async function continueToCourses(confirmedDifferent = differentStudent) {
     const e = detailErrors(MIN_AGE);
     setErrors(e);
+    setPossibleDuplicate("");
     if (Object.values(e).some(Boolean)) {
       focusFirstFieldError();
       return;
@@ -852,6 +859,10 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
         setPhase("already-registered");
         return;
       }
+      if (result.possibleDuplicate && !(adminMode && confirmedDifferent === studentIdentity)) {
+        setPossibleDuplicate(result.possibleDuplicate);
+        return;
+      }
       if (selectedExistingStudent) {
         // Chosen from the member's linked students (name and date of birth are locked).
         setMatchedStudentCode(selectedExistingStudent.studentCode);
@@ -866,10 +877,15 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
       setDetailsConfirmed(true);
     } catch (err) {
       if (isAccessExpired(err) && handleAccessExpired()) return;
-      toast.error(err instanceof Error ? err.message : "Could not check for an existing student record. Please try again.");
+      showError(err, "We could not check whether this student is already on file.");
     } finally {
       setCheckingDetails(false);
     }
+  }
+
+  function backToDetails() {
+    setDetailsConfirmed(false);
+    setMatchedStudentNotice("");
   }
 
   // ── Phase 1: Lookup ──
@@ -933,7 +949,6 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
     setVolunteerParent(false);
     setVolunteerArea("");
     setPolicyAgreed(false);
-    setIsNew(true);
     setErrors({});
     setDetailsConfirmed(false);
     setMatchedStudentCode(null);
@@ -984,12 +999,12 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
       setNeedsExistingIdentifier(false);
     } catch (err) {
       if (errorStatus(err) === 409) {
-        setNeedsExistingIdentifier(err instanceof Error && err.message.includes("More than one"));
-        setLookupError(err instanceof Error ? err.message : "Enter your registered last name or Member ID.");
+        setNeedsExistingIdentifier(errorCode(err) === "identifier-needed");
+        setLookupError(errorMessage(err, "Enter your registered last name or Member ID."));
       } else if (errorStatus(err) === 404) {
         setLookupError("We couldn't find a membership associated with this mobile number. Please verify the number and try again, select New Member if you are not yet a BHT member, or contact the Temple administrator at gurukul@bhtohio.org.");
       } else {
-        setLookupError(err instanceof Error ? err.message : "Could not check this mobile number.");
+        setLookupError(errorMessage(err, "We could not check this mobile number."));
       }
     } finally {
       setLookupLoading(false);
@@ -1024,14 +1039,8 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
       setMaskedEmail(result.maskedEmail);
       setPublicStep("otp");
     } catch (err) {
-      if (!isExistingMember && errorStatus(err) === 409 && err instanceof Error) {
-        // New member: the phone or email already exists in the BHT database.
-        setPhoneVerificationError(err.message);
-      } else if (errorStatus(err) === 429 && err instanceof Error) {
-        setPhoneVerificationError(err.message);
-      } else {
-        setPhoneVerificationError("We could not send a verification code. Please check your email address and phone number and try again. If you need help, contact the Temple administrator at gurukul@bhtohio.org.");
-      }
+      // The reason comes from the server: already on file, wait before asking again, and so on.
+      setPhoneVerificationError(errorMessage(err, "We could not send a verification code. If you need help, contact the Temple administrator at gurukul@bhtohio.org."));
     } finally {
       setLookupLoading(false);
     }
@@ -1063,7 +1072,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
         return;
       }
       setPhoneVerified(digits);
-      setMemberPhone(formatUSPhone(digits));
+      setMemberPhone(formatMemberPhone(digits));
       if (!shouldExist) setMemberEmail(contactEmail.trim());
       setAccessStage("verified");
       setPublicStep("verified");
@@ -1075,18 +1084,36 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
       const member = await adminApi.members.lookup(digits) as FoundMember;
       if (sequence !== lookupSequence.current) return;
       await showVerifiedExistingMember(member, "", sequence);
-    } catch {
+    } catch (err) {
       if (sequence === lookupSequence.current) {
-        setPhoneVerificationError("The verification code is incorrect or has expired. Enter the code again or select Resend code to get a new one.");
+        setPhoneVerificationError(errorStatus(err) === 400
+          ? "The verification code is incorrect or has expired. Enter the code again or select Resend code to get a new one."
+          : errorMessage(err, "We could not check your code."));
       }
     } finally {
       if (sequence === lookupSequence.current) setAccessLoading(false);
     }
   }
 
-  async function handleLookup() {
-    const raw = lookupValue.trim();
-    const val = raw.replace(/\D/g, "");
+  // Staff opened the form for one student: find the member, then select the student once listed.
+  const startStudentPending = useRef(Boolean(adminMode && startWith));
+  useEffect(() => {
+    if (!adminMode || !startWith) return;
+    setIsExistingMember(true);
+    setLookupValue(formatMemberPhone(startWith.memberPhone));
+    void lookupMember(startWith.memberPhone);
+  }, []); // startWith applies only when the form opens
+  useEffect(() => {
+    const student = startStudentPending.current && linkedStudents.find(s => s.studentCode === startWith?.studentCode);
+    if (!student || !foundMember) return;
+    startStudentPending.current = false;
+    void selectLinkedStudent(student);
+  }, [linkedStudents, foundMember]);
+
+  const handleLookup = () => lookupMember(lookupValue);
+
+  async function lookupMember(phone: string) {
+    const val = phone.replace(/\D/g, "");
     const err = validateLookupInput(val);
     if (err) { setLookupError(err); return; }
     setLookupError("");
@@ -1123,8 +1150,8 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
         setFoundMember(null);
         setMemberContextToken(null);
         setLookupError(isMemberNotFoundError(err)
-          ? "No member found with that phone number."
-          : err instanceof Error ? err.message : "Could not look up your member record. Please try again.");
+          ? "No member is on file with this phone number. Check the number, or add them as a new member."
+          : errorMessage(err, "The member could not be looked up."));
       }
     } finally {
       if (sequence === lookupSequence.current) setLookupLoading(false);
@@ -1140,7 +1167,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
       if (sequence === lookupSequence.current && isAccessExpired(err) && handleAccessExpired()) return;
       if (sequence === lookupSequence.current) {
         setLinkedStudents([]);
-        setAccessError(err instanceof Error ? err.message : "Could not load linked students.");
+        setAccessError(errorMessage(err, "Your students could not be loaded."));
       }
     } finally {
       if (sequence === lookupSequence.current) setLinkedLoading(false);
@@ -1188,7 +1215,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
     } catch (err) {
       if (selectionSequence === registrationSequence.current && isAccessExpired(err) && handleAccessExpired()) return;
       if (selectionSequence === registrationSequence.current && errorStatus(err) !== 404) {
-        setRegistrationError(err instanceof Error ? err.message : "Could not load the current registration.");
+        setRegistrationError(errorMessage(err, "The current registration could not be loaded."));
       }
     } finally {
       if (selectionSequence === registrationSequence.current) setRegistrationLoading(false);
@@ -1255,7 +1282,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
       })));
       setPhase("existing-done");
     } catch (err) {
-      if (errorStatus(err) === 409) {
+      if (errorCode(err) === "records-changed") {
         try {
           const fresh = await adminApi.students.currentRegistration(currentRegistration.studentCode, foundMember.id);
           setCurrentRegistration(fresh);
@@ -1263,12 +1290,12 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
             courseLevelId: subject.courseLevelId,
             sectionId: subject.sectionId,
           })));
-          setEditorError("This registration changed in another session. The latest subjects are shown; review them and save again.");
+          setEditorError("Someone else changed these courses while you were editing. The latest courses are shown now. Review them and save again.");
         } catch (refreshError) {
-          setEditorError(refreshError instanceof Error ? refreshError.message : "Registration changed, but the latest summary could not be refreshed.");
+          setEditorError(errorMessage(refreshError, "Someone else changed these courses, and the latest ones could not be loaded. Refresh the page."));
         }
       } else {
-        setEditorError(err instanceof Error ? err.message : "Could not update this registration.");
+        setEditorError(errorMessage(err, "The courses could not be changed."));
       }
     } finally {
       setEditorSaving(false);
@@ -1298,7 +1325,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
       toast.success("Address updated on your member record.");
     } catch (err) {
       if (sequence === lookupSequence.current && isAccessExpired(err) && handleAccessExpired()) return;
-      if (sequence === lookupSequence.current) setAddressSaveError(err instanceof Error ? err.message : "Could not update address.");
+      if (sequence === lookupSequence.current) setAddressSaveError(errorMessage(err, "The address could not be saved."));
     } finally {
       if (sequence === lookupSequence.current) setAddressSaving(false);
     }
@@ -1335,7 +1362,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
     // administrator-configured current year, never their previous year.
     // Mother
     setMotherName(s.motherName ?? "");
-    setMotherPhone(formatUSPhone(s.motherPhone ?? ""));
+    setMotherPhone(formatMemberPhone(s.motherPhone ?? ""));
     setMotherEmail(s.motherEmail ?? "");
     const mEmp = s.motherEmployer ?? "";
     if (!mEmp || EMPLOYERS_LIST.includes(mEmp)) {
@@ -1347,7 +1374,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
     }
     // Father
     setFatherName(s.fatherName ?? "");
-    setFatherPhone(formatUSPhone(s.fatherPhone ?? ""));
+    setFatherPhone(formatMemberPhone(s.fatherPhone ?? ""));
     setFatherEmail(s.fatherEmail ?? "");
     const fEmp = s.fatherEmployer ?? "";
     if (!fEmp || EMPLOYERS_LIST.includes(fEmp)) {
@@ -1450,7 +1477,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
       setMemberContextToken(foundMember.memberContextToken);
     } else {
       if (membershipFee === null) {
-        setMembershipError("The annual membership fee has not been configured. Please contact the Temple administration.");
+        setMembershipError("The annual membership fee has not been set yet. Please contact the Temple administration.");
         return;
       }
       // Don't let a parent fill in the whole form for a closed public registration window.
@@ -1464,7 +1491,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
       const firstNameErr = validatePersonName(memberFirstName, "First name");
       const lastNameErr = validatePersonName(memberLastName, "Last name");
       const emailErr = validateEmail(memberEmail);
-      const verifiedMemberPhone = adminMode ? memberPhone : formatUSPhone(phoneVerified);
+      const verifiedMemberPhone = adminMode ? memberPhone : formatMemberPhone(phoneVerified);
       const phoneErr = validatePhone(verifiedMemberPhone);
       const employerErr = !memberEmployer
         ? "Please select an employer."
@@ -1494,9 +1521,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
         } catch (err) {
           if (!isMemberNotFoundError(err)) {
             setP1Errors({
-              memberPhone: err instanceof Error
-                ? err.message
-                : "Could not verify this phone number. Please try again.",
+              memberPhone: errorMessage(err, "We could not check this phone number."),
             });
             focusFirstFieldError();
             return;
@@ -1592,7 +1617,6 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
         dob,
         grade,
         curriculumYear:     curricYear || undefined,
-        isNewStudent:       isNew,
         memberId:           memberId ?? undefined,
         memberContextToken: token,
         newMember,
@@ -1613,10 +1637,10 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
         studentCode:    matchedStudentCode ?? undefined,
         advanceMembershipRenewal: advanceRenewal && canRenewInAdvance,
         policyAccepted: policyAgreed,
+        allowPossibleDuplicate: adminMode && differentStudent === studentIdentity ? true : undefined,
         enrollments:    validEnrollments.map(e => ({
           courseLevelId: Number(e.levelId),
           sectionId:     null,   // sections are assigned by administrators after registration
-          enrollDate:    templeToday(),
         })),
       });
 
@@ -1629,16 +1653,21 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
     } catch (err: unknown) {
       if (!isExistingMember && errorStatus(err) === 409 && errorCode(err) === "identity-exists") {
         if (adminMode) {
-          toast.error(err instanceof Error ? err.message : "This phone number or email is already registered.");
+          showError(err, "The member could not be added.");
         } else {
           setPhoneVerificationError("We could not complete new-member registration. Please contact the temple office at gurukul@bhtohio.org for assistance.");
         }
         setPhase("member-check");
         return;
       }
+      if (errorCode(err) === "possible-duplicate" && err instanceof Error) {
+        setPossibleDuplicate(err.message);
+        setDetailsConfirmed(false);
+        return;
+      }
       if (isAccessExpired(err) && handleAccessExpired()) return;
       // One registration per student per curriculum year: show the existing one instead.
-      if (errorStatus(err) === 409 && err instanceof Error && err.message === "current-session-exists" && resolvedMemberId) {
+      if (errorCode(err) === "current-session-exists" && resolvedMemberId) {
         try {
           const existing = await adminApi.students.checkDuplicate({
             memberId: resolvedMemberId, firstName: firstName.trim(), lastName: lastName.trim(), dob,
@@ -1649,10 +1678,10 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
             return;
           }
         } catch { /* fall through to the generic message */ }
-        toast.error("This student is already registered for the current curriculum year.");
+        showError(err, "This student is already registered for this school year.");
         return;
       }
-      toast.error(err instanceof Error ? err.message : "Registration failed. Please try again.");
+      showError(err, "The registration could not be completed.");
     } finally {
       setSaving(false);
     }
@@ -1754,7 +1783,9 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
                   {selectableCourses.map(course => (
                     <optgroup key={course.id} label={course.name}>
                       {course.levels.map(level => (
-                        <option key={level.id} value={level.id}>Level {level.levelNumber} · {level.className}</option>
+                        <option key={level.id} value={level.id} disabled={level.full && !activeCurrentSubjects().some(subject => subject.courseLevelId === level.id)}>
+                          Level {level.levelNumber} · {level.className}{level.full ? " (full)" : ""}
+                        </option>
                       ))}
                     </optgroup>
                   ))}
@@ -1784,6 +1815,10 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
               </div>
             );
           })}
+          <TimingConflictNotice courses={[
+            ...(existingAction === "add" ? activeCurrentSubjects().map(subject => subject.courseLevelId) : []),
+            ...editorSubjects.map(subject => subject.courseLevelId),
+          ].map(levelId => meta?.courses.find(course => course.levels.some(level => level.id === levelId)))} />
           <Button
             type="button"
             variant="outline"
@@ -1894,12 +1929,13 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
               type="tel"
               value={lookupValue}
               disabled={lookupLoading}
-              onChange={event => { setLookupValue(formatUSPhone(event.target.value)); setLookupError(""); setPhoneVerificationError(""); setContactEmailError(""); setNeedsExistingIdentifier(false); }}
+              onChange={event => { setLookupValue(formatMemberPhone(event.target.value)); setLookupError(""); setPhoneVerificationError(""); setContactEmailError(""); setNeedsExistingIdentifier(false); }}
               placeholder="(614) 555-0100"
-              maxLength={14}
+              maxLength={20}
               autoComplete="tel"
               className={`${inputCls} ${lookupError ? "border-red-400" : ""}`}
             />
+            <p className="mt-1 text-xs text-muted-foreground">For a number in India, start with +91.</p>
           </Field>
           {needsExistingIdentifier && isExistingMember && (
             <Field label="Registered last name or Member ID" required>
@@ -2089,7 +2125,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
                     value={lookupValue}
                     onChange={e => {
                       lookupSequence.current++;
-                      setLookupValue(formatUSPhone(e.target.value));
+                      setLookupValue(formatMemberPhone(e.target.value));
                       setLookupError("");
                       setFoundMember(null);
                       setAccessStage("idle");
@@ -2114,7 +2150,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
                     }}
                     onKeyDown={e => e.key === "Enter" && handleLookup()}
                     placeholder="(614) 555-0100"
-                    maxLength={14}
+                    maxLength={20}
                     className={`${inputCls} ${lookupError ? "border-red-400" : ""}`}
                     aria-invalid={!!lookupError}
                     data-field-error={lookupError ? "true" : undefined}
@@ -2142,7 +2178,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
                       <p className="text-sm font-semibold text-secondary">{foundMember.name ?? "Member"}</p>
                     </div>
                     <p className="text-xs text-muted-foreground truncate">
-                      {foundMember.phone ?? "Member record located"}
+                      {foundMember.phone ? formatMemberPhone(foundMember.phone) : "Member record located"}
                     </p>
                   </div>
                   <span className="ml-auto text-xs font-semibold text-green-700 bg-green-100 px-2 py-0.5 rounded-full shrink-0">
@@ -2158,7 +2194,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
                 <UserCheck className="h-5 w-5 shrink-0 text-green-700" />
                 <div>
                   <p className="text-sm font-semibold text-green-950">{foundMember.name ?? "Temple member"}</p>
-                  <p className="text-xs text-green-800">{foundMember.phone ?? formatUSPhone(phoneVerified)}</p>
+                  <p className="text-xs text-green-800">{formatMemberPhone(foundMember.phone ?? phoneVerified)}</p>
                 </div>
               </div>
             )}
@@ -2359,12 +2395,12 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
               <Field label="Phone Number" required error={p1Errors.memberPhone}>
                 <input
                   type="tel"
-                  value={!adminMode ? formatUSPhone(phoneVerified) : memberPhone}
+                  value={!adminMode ? formatMemberPhone(phoneVerified) : memberPhone}
                   readOnly={!adminMode}
-                  onChange={e => { setMemberPhone(formatUSPhone(e.target.value)); setP1Errors(prev => ({ ...prev, memberPhone: "" })); }}
+                  onChange={e => { setMemberPhone(formatMemberPhone(e.target.value)); setP1Errors(prev => ({ ...prev, memberPhone: "" })); }}
                   onBlur={() => setP1Errors(prev => ({ ...prev, memberPhone: validatePhone(memberPhone) }))}
                   placeholder="(614) 555-0100"
-                  maxLength={14}
+                  maxLength={20}
                   className={`${inputCls} ${!adminMode ? "bg-gray-100" : ""} ${p1Errors.memberPhone ? "border-red-400" : ""}`}
                   aria-invalid={!!p1Errors.memberPhone}
                   data-field-error={p1Errors.memberPhone ? "true" : undefined}
@@ -2880,6 +2916,17 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
 
       </fieldset>
 
+      {!detailsConfirmed && possibleDuplicate && (
+        <div className="space-y-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800" role="alert" data-testid="status-possible-duplicate">
+          <p className="flex gap-2"><AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />{possibleDuplicate}</p>
+          {adminMode && (
+            <Button type="button" variant="outline" size="sm" disabled={checkingDetails}
+              onClick={() => { setDifferentStudent(studentIdentity); void continueToCourses(studentIdentity); }}>
+              This is a different student: continue
+            </Button>
+          )}
+        </div>
+      )}
       {!detailsConfirmed ? (
         <div className="flex flex-wrap gap-3 justify-end pt-2">
           <Button type="button" variant="outline" onClick={() => setPhase("member-check")} disabled={checkingDetails}>
@@ -2897,7 +2944,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
           <CheckCircle2 className="w-4 h-4 shrink-0" />
           Student details checked: age eligible and not yet registered for {curricYear}.
         </p>
-        <Button type="button" variant="outline" size="sm" onClick={() => { setDetailsConfirmed(false); setMatchedStudentNotice(""); }} disabled={saving}>
+        <Button type="button" variant="outline" size="sm" onClick={backToDetails} disabled={saving}>
           Edit student details
         </Button>
       </div>
@@ -2985,8 +3032,8 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
                         const levelLabel = `Level ${l.levelNumber}`;
                         const classLabel = l.className?.trim();
                         return (
-                        <option key={l.id} value={l.id}>
-                          {classLabel?.toLowerCase() === levelLabel.toLowerCase() ? levelLabel : `${levelLabel} — ${classLabel}`}
+                        <option key={l.id} value={l.id} disabled={l.full}>
+                          {classLabel?.toLowerCase() === levelLabel.toLowerCase() ? levelLabel : `${levelLabel} — ${classLabel}`}{l.full ? " (full)" : ""}
                         </option>
                         );
                       })}
@@ -2997,6 +3044,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
               </div>
             );
           })}
+          <TimingConflictNotice courses={enrollments.map(enr => meta?.courses.find(c => c.id === enr.courseId))} />
           {errors.enrollments && <FieldError msg={errors.enrollments} />}
           {errors.dob && <FieldError msg={errors.dob} />}
 
@@ -3125,7 +3173,7 @@ export function StudentRegistrationForm({ onSuccess, onBack, submitLabel = "Regi
         <Button
           type="button"
           variant="outline"
-          onClick={() => setPhase("member-check")}
+          onClick={backToDetails}
           disabled={saving}
         >
           Back

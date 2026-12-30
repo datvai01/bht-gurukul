@@ -12,7 +12,7 @@ import NaradJiBot from "./components/NaradJiBot";
 import NotesTab from "./components/NotesTab";
 import Help from "./pages/Help";
 import { Button } from "@/components/ui/button";
-import { toast } from "sonner";
+import { showError } from "@/lib/errors";
 
 type Permission_ = Permission;
 
@@ -69,8 +69,8 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     try {
       await logout();
       window.location.href = "/admin/login";
-    } catch {
-      toast.error("Could not sign out. Please try again.");
+    } catch (err) {
+      showError(err, "You could not be signed out.");
     }
   }
 

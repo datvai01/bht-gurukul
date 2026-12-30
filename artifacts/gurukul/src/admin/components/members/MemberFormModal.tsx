@@ -7,6 +7,7 @@ import { EMPLOYERS_LIST } from "@/components/StudentRegistrationForm";
 import { adminApi, type MemberFormInput, type MembershipType } from "@/lib/adminApi";
 import { templeYear } from "@/lib/membership";
 import { formatMemberPhone } from "@/lib/validators";
+import { showError, showLoadError } from "@/lib/errors";
 
 // Add / Edit Member: every field on the temple's paper membership form. The server applies the
 // full rules (shared with bulk update) and returns a message for each field to fix.
@@ -57,7 +58,7 @@ export function MemberFormModal({ editing, onClose, onSaved }: { editing: Editab
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    adminApi.membershipFees.get().then(settings => setTypes(settings.tiers)).catch(() => toast.error("Could not load membership types"));
+    adminApi.membershipFees.get().then(settings => setTypes(settings.tiers)).catch(err => showLoadError(err, "The membership types could not be loaded."));
   }, []);
 
   const type = types.find(candidate => String(candidate.id) === form.tierId) ?? null;
@@ -104,7 +105,7 @@ export function MemberFormModal({ editing, onClose, onSaved }: { editing: Editab
     } catch (err) {
       const fields = (err as { fields?: Record<string, string> }).fields;
       if (fields) setErrors(fields);
-      toast.error(err instanceof Error ? err.message : "Could not save the member");
+      showError(err, "The member could not be saved.");
     } finally {
       setSaving(false);
     }

@@ -13,8 +13,9 @@ import {
   membershipPaymentsTable,
   portalSettingsTable,
   auditLogsTable,
+  adminTasksTable,
 } from "@workspace/db/schema";
-import { eq, asc, and, sql, inArray, isNull, count } from "drizzle-orm";
+import { eq, asc, desc, and, sql, inArray, isNull, count } from "drizzle-orm";
 import { writeAudit } from "../../lib/audit";
 import { isCompleteAddress } from "../../lib/address";
 import { membershipStatus, templeDate, templeYear } from "../../lib/membership";
@@ -26,6 +27,7 @@ import {
   markTempleDeskPending,
   registrationBalance,
 } from "../../lib/registration-balance";
+import { MAX_ADMIN_TASKS } from "./admin-tasks";
 import { sendRegistrationConfirmation } from "../../lib/registration-email";
 import { allocateStudentCode } from "../../lib/student-code";
 import { pgErrorInfo } from "../../lib/pg-error";
@@ -51,6 +53,10 @@ import {
 import { isValidMemberNamePart } from "../../lib/member-name";
 import { annualFeeForMember, LIFETIME_YEAR, loadFeeContext } from "../../lib/membership-fees";
 import { isValidMemberEmail, normalizeMemberPhone } from "../../lib/member-phone";
+import {
+  classPlaces, cleanText, fullClassMessage, isGrade, isPersonName, moveCoursePayment, nameError, otherParentContacts,
+} from "../../lib/registration-rules";
+import { ADMIN_SIGN_IN, WRONG_ORIGIN, sendFailure, sendGone } from "../../lib/failure";
 
 const router: IRouter = Router();
 // Students must be at least 6 on the administrator-configured Session Start Date.
@@ -133,11 +139,10 @@ async function requireOfficeStaff(req: Request, res: Response): Promise<boolean>
   try {
     if (await getVerifiedOfficeStaff(req)) return true;
   } catch (err) {
-    req.log.error({ err }, "Failed to verify admin session");
-    res.status(500).json({ error: "Could not verify admin session." });
+    sendFailure(req, res, err, "We could not check your sign-in.");
     return false;
   }
-  res.status(401).json({ error: "An active admin session is required." });
+  res.status(401).json({ error: ADMIN_SIGN_IN });
   return false;
 }
 
@@ -153,14 +158,11 @@ async function buildStudentList() {
     .from(portalSettingsTable).where(eq(portalSettingsTable.key, "registration_curriculum_year"));
   const activeYear = yearSetting?.value?.trim();
   const activeYearAliases = activeYear ? curriculumYearAliases(activeYear) : [];
+  const inActiveYear = sql`sr.curriculum_year IN (${activeYearAliases[0]}, ${activeYearAliases[1] ?? activeYearAliases[0]}, ${activeYearAliases[2] ?? activeYearAliases[0]})`;
   const sessionEnrollmentJoin = activeYear
     ? and(
       eq(enrollmentsTable.studentId, studentsTable.id),
-      sql`EXISTS (
-          SELECT 1 FROM student_registrations sr
-          WHERE sr.id = ${enrollmentsTable.registrationId}
-            AND sr.curriculum_year IN (${activeYearAliases[0]}, ${activeYearAliases[1] ?? activeYearAliases[0]}, ${activeYearAliases[2] ?? activeYearAliases[0]})
-        )`,
+      sql`EXISTS (SELECT 1 FROM student_registrations sr WHERE sr.id = ${enrollmentsTable.registrationId} AND ${inActiveYear})`,
     )
     : eq(enrollmentsTable.studentId, studentsTable.id);
   const rows = await db
@@ -175,6 +177,10 @@ async function buildStudentList() {
       isNewStudent:   studentsTable.isNewStudent,
       isActive:       studentsTable.isActive,
       primaryMemberRole: studentsTable.primaryMemberRole,
+      // Subjects belong to a year's registration, so they can be edited only once this is true.
+      registeredThisYear: activeYear
+        ? sql<boolean>`EXISTS (SELECT 1 FROM student_registrations sr WHERE sr.student_id = students.id AND ${inActiveYear})`
+        : sql<boolean>`false`,
       // Temple membership
       memberId:       studentsTable.memberId,
       memberName:     membersTable.name,
@@ -245,6 +251,8 @@ async function buildStudentList() {
     isNewStudent:   r.isNewStudent ?? true,
     isActive:       r.isActive ?? true,
     primaryMemberRole: r.primaryMemberRole ?? null,
+    registeredThisYear: r.registeredThisYear,
+    registrationYear: activeYear ?? "",
     memberId:       r.memberId ?? null,
     memberName:     r.memberName ?? null,
     memberPhone:    r.memberPhone ?? null,
@@ -337,15 +345,18 @@ router.get("/meta", async (req, res) => {
       }
     }
 
+    const [year] = await db.select({ value: portalSettingsTable.value })
+      .from(portalSettingsTable).where(eq(portalSettingsTable.key, "registration_curriculum_year"));
+    const places = await classPlaces(db, [...new Set(rows.map(row => row.levelId))], year?.value?.trim() ? curriculumYearAliases(year.value) : []);
+    const fullLevels = new Set(places.filter(level => level.taken >= level.size).map(level => level.levelId));
     const courses = Array.from(courseMap.values()).map(c => ({
       ...c,
-      levels: Array.from(c.levels.values()),
+      levels: Array.from(c.levels.values()).map(level => ({ ...level, full: fullLevels.has(level.id) })),
     }));
 
     res.json({ courses });
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch student meta");
-    res.status(500).json({ error: "Failed to fetch student meta" });
+    sendFailure(req, res, err, "The courses and levels could not be loaded.");
   }
 });
 
@@ -359,8 +370,7 @@ router.get("/unlinked-count", async (req, res) => {
       .where(isNull(studentsTable.memberId));
     res.json({ unlinkedCount: Number(value) });
   } catch (err) {
-    req.log.error({ err }, "Failed to count unlinked students");
-    res.status(500).json({ error: "Failed to count" });
+    sendFailure(req, res, err, "The number of students without a member could not be loaded.");
   }
 });
 
@@ -370,42 +380,45 @@ router.get("/", async (req, res) => {
   try {
     res.json(await buildStudentList());
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch students");
-    res.status(500).json({ error: "Failed to fetch students" });
+    sendFailure(req, res, err, "The students could not be loaded.");
   }
 });
 
 // POST /api/admin/students — register new student
 router.post("/", async (req, res) => {
   if (!isSameOriginRequest(req)) {
-    return res.status(403).json({ error: "Request origin could not be verified." });
+    return res.status(403).json({ error: WRONG_ORIGIN });
   }
   try {
     const verifiedAdmin = await getVerifiedOfficeStaff(req);
     const {
-      studentCode, firstName, lastName, dob, grade, isNewStudent,
+      studentCode, dob, grade,
       memberId: submittedMemberId, newMember, primaryMemberRole, memberContextToken,
       motherName, motherPhone, motherEmail, motherEmployer,
       fatherName, fatherPhone, fatherEmail, fatherEmployer,
       address, volunteerParent, volunteerArea,
-      membershipFeeDecision, advanceMembershipRenewal, policyAccepted,
+      membershipFeeDecision, advanceMembershipRenewal, policyAccepted, allowPossibleDuplicate,
       enrollments = [],
     } = req.body as {
       studentCode?: string;
-      firstName: string; lastName: string;
-      dob?: string; grade?: string; isNewStudent?: boolean;
+      firstName?: unknown; lastName?: unknown;
+      dob?: string; grade?: unknown;
       curriculumYear?: string; memberId?: number;
       // A new member is created together with the student, in one transaction.
       newMember?: { firstName?: unknown; lastName?: unknown; email?: unknown; phone?: unknown; employer?: unknown };
       primaryMemberRole?: string; memberContextToken?: string;
       motherName?: string; motherPhone?: string; motherEmail?: string; motherEmployer?: string;
       fatherName?: string; fatherPhone?: string; fatherEmail?: string; fatherEmployer?: string;
-      address?: string; volunteerParent?: boolean; volunteerArea?: string;
-      membershipFeeDecision?: string;
+      address?: string; volunteerParent?: unknown; volunteerArea?: unknown;
+      membershipFeeDecision?: unknown;
       advanceMembershipRenewal?: boolean;
       policyAccepted?: boolean;
-      enrollments: { courseLevelId: number; sectionId?: number | null; enrollDate?: string }[];
+      // Staff only: the same child under another member was reviewed and is a different student.
+      allowPossibleDuplicate?: unknown;
+      enrollments: { courseLevelId: number; sectionId?: number | null }[];
     };
+    const firstName = cleanText(req.body?.firstName);
+    const lastName = cleanText(req.body?.lastName);
 
     const settingRows = await db.select({ key: portalSettingsTable.key, value: portalSettingsTable.value })
       .from(portalSettingsTable)
@@ -413,7 +426,7 @@ router.post("/", async (req, res) => {
     const setting = (key: string) => settingRows.find(row => row.key === key)?.value?.trim() || "";
     const sessionStartDate = setting("session_start_date");
     if (!verifiedAdmin && !isIsoCalendarDate(sessionStartDate)) {
-      return res.status(503).json({ error: "The session start date is not configured. Please contact the administration for assistance." });
+      return res.status(503).json({ error: "Registration is not ready yet because the first day of classes has not been set. Please contact the administration." });
     }
     // Fees come only from administrator configuration; nothing is assumed.
     const fees = await loadFeeContext();
@@ -429,7 +442,7 @@ router.post("/", async (req, res) => {
       .where(eq(portalSettingsTable.key, "registration_curriculum_year"));
     const effectiveCurriculumYear = configuredYear?.value?.trim() || "";
     if (!effectiveCurriculumYear) {
-      return res.status(503).json({ error: "The current registration year is not configured." });
+      return res.status(503).json({ error: "Registration is not ready yet because the school year has not been set. Please contact the administration." });
     }
 
     // ── Registration window validation for public submissions ────────────────
@@ -448,24 +461,29 @@ router.post("/", async (req, res) => {
       if (!openDate || !closeDate) {
         return res.status(403).json({ error: "Registration is currently closed. Please contact the administration for assistance." });
       }
-      const today = new Date().toISOString().slice(0, 10);
+      const today = templeDate(); // Ohio time, so the last day runs until midnight here
       if (today < openDate || today > closeDate) {
         return res.status(403).json({ error: "Registration is currently closed. Please contact the administration for assistance." });
       }
     }
     // ─────────────────────────────────────────────────────────────────────────
 
-    if (!firstName?.trim() || !lastName?.trim()) {
-      return res.status(400).json({ error: "First name and last name are required" });
+    if (!firstName || !lastName) {
+      return res.status(400).json({ error: "Enter the student's first name and last name." });
+    }
+    if (!isPersonName(firstName)) return res.status(400).json({ error: nameError("First name") });
+    if (!isPersonName(lastName)) return res.status(400).json({ error: nameError("Last name") });
+    if (!isGrade(grade)) {
+      return res.status(400).json({ error: "Choose the student's school grade, Kindergarten to 12th." });
     }
     const dateOfBirth = parseDateOfBirth(dob);
     if (!dateOfBirth) {
-      return res.status(400).json({ error: "A valid date of birth in YYYY-MM-DD format is required." });
+      return res.status(400).json({ error: "Enter the student's date of birth." });
     }
     if (!Array.isArray(enrollments) || enrollments.some(enrollment =>
       !enrollment || !Number.isInteger(enrollment.courseLevelId) || enrollment.courseLevelId < 1
     )) {
-      return res.status(400).json({ error: "Choose valid active course levels for all enrollments." });
+      return res.status(400).json({ error: "Choose a course and a level for each class." });
     }
     // Admin and public registrations follow the same rules; administrators are only exempt from
     // the registration window and the parent's email verification.
@@ -496,17 +514,17 @@ router.post("/", async (req, res) => {
       : [];
     const courseByLevelId = new Map(selectedCourses.map(course => [course.levelId, course]));
     if (submittedLevelIds.some(levelId => !courseByLevelId.has(levelId))) {
-      return res.status(400).json({ error: "One or more selected course levels are no longer active. Refresh the course list and try again." });
+      return res.status(400).json({ error: "One of the levels you chose is no longer offered. Refresh the page and choose again." });
     }
     if (new Set(selectedCourses.map(course => course.courseId)).size !== submittedLevelIds.length) {
-      return res.status(400).json({ error: "The same course cannot be selected more than once for a student." });
+      return res.status(400).json({ error: "The same course was chosen twice. Keep each course only once." });
     }
     // Every course needs its own fee set in Course Management.
     const unpricedCourse = enrollments.find(enrollment =>
       configuredFee(courseByLevelId.get(enrollment.courseLevelId)!.fee) === null);
     if (unpricedCourse) {
       const name = courseByLevelId.get(unpricedCourse.courseLevelId)!.courseName;
-      return res.status(400).json({ error: `${name} does not have a registration fee configured yet. Please contact the administration.` });
+      return res.status(400).json({ error: `${name} cannot be chosen yet because its fee has not been set. Please contact the administration.` });
     }
     const requestedSections = enrollments.filter(enrollment => enrollment.sectionId != null);
     const activeSections = requestedSections.length ? await db.select({
@@ -517,7 +535,7 @@ router.post("/", async (req, res) => {
     )) : [];
     const activeSectionLevels = new Map(activeSections.map(section => [section.id, section.courseLevelId]));
     if (requestedSections.some(enrollment => activeSectionLevels.get(enrollment.sectionId!) !== enrollment.courseLevelId)) {
-      return res.status(400).json({ error: "A selected section is unavailable or does not belong to its course level." });
+      return res.status(400).json({ error: "One of the sections you chose is no longer available for that level. Refresh the page and choose again." });
     }
 
     // Age is measured on the Session Start Date (admin registrations fall back to today if unset).
@@ -539,7 +557,7 @@ router.post("/", async (req, res) => {
       }
     }
     if (Boolean(newMember) === Boolean(submittedMemberId)) {
-      return res.status(400).json({ error: "A temple member record must be linked before registering a student." });
+      return res.status(400).json({ error: "Choose the temple member (parent) for this student first." });
     }
     if (primaryMemberRole !== "mother" && primaryMemberRole !== "father") {
       return res.status(400).json({ error: "Choose whether the linked member is the mother or father." });
@@ -577,7 +595,7 @@ router.post("/", async (req, res) => {
       if (!verifiedAdmin) {
         const identity = getVerifiedPublicIdentity(req);
         if (!identity || identity.mode !== "new" || identity.phone !== memberPhone || identity.email !== memberEmail) {
-          return res.status(401).json({ error: "Member verification is required before registering a student." });
+          return res.status(401).json({ error: "Your email verification has ended. Verify your email again to register a student." });
         }
       }
       newMemberValues = {
@@ -598,18 +616,18 @@ router.post("/", async (req, res) => {
     } else {
       memberId = Number(submittedMemberId);
       if (!Number.isSafeInteger(memberId) || memberId < 1) {
-        return res.status(400).json({ error: "A temple member record must be linked before registering a student." });
+        return res.status(400).json({ error: "Choose the temple member (parent) for this student first." });
       }
       // The member must have been looked up in this registration. Parents also need their
       // verified-email cookie; an admin session stands in for it.
       const sessionSecret = process.env.SESSION_SECRET;
       if (!sessionSecret) {
-        return res.status(500).json({ error: "Member context validation is unavailable because server configuration is incomplete." });
+        return res.status(500).json({ error: "The registration cannot be completed because the website is not fully set up. Please contact the temple office." });
       }
       const validMemberContext = verifyVerifiedMemberContextToken(memberContextToken, memberId, sessionSecret);
       const hasMemberAccess = verifiedAdmin ? true : await verifyPublicMemberAccess(req, memberId);
       if (!validMemberContext || !hasMemberAccess) {
-        return res.status(401).json({ error: "Member verification is required before registering a student." });
+        return res.status(401).json({ error: "Your email verification has ended. Verify your email again to register a student." });
       }
       const [existingMember] = await db
         .select({
@@ -627,7 +645,7 @@ router.post("/", async (req, res) => {
         .from(membersTable)
         .where(eq(membersTable.id, memberId));
       if (!existingMember) {
-        return res.status(400).json({ error: "The specified temple member record does not exist." });
+        return res.status(400).json({ error: "This member is no longer on file. Search for the member again." });
       }
       if (advanceMembershipRenewal && existingMember.membershipYear === LIFETIME_YEAR) {
         return res.status(400).json({ error: "A permanent membership never expires, so it does not need renewing." });
@@ -642,7 +660,7 @@ router.post("/", async (req, res) => {
       memberCheck = existingMember;
     }
     if ((isNewMember || advanceMembershipRenewal) && membershipFee === null) {
-      return res.status(503).json({ error: "The annual membership fee is not configured. Please contact the administration." });
+      return res.status(503).json({ error: "The annual membership fee has not been set, so the registration cannot be completed. Please contact the administration." });
     }
     const primaryContacts = resolvePrimaryParentContacts(
       primaryMemberRole as PrimaryMemberRole,
@@ -654,6 +672,17 @@ router.post("/", async (req, res) => {
         error: `Enter a valid ${primaryContacts.field} for the Primary Member.`,
       });
     }
+    const primaryName = cleanText(primaryMemberRole === "mother" ? motherName : fatherName);
+    if (primaryName && !isPersonName(primaryName)) {
+      return res.status(400).json({ error: nameError(primaryMemberRole === "mother" ? "Mother's name" : "Father's name") });
+    }
+    const otherContacts = otherParentContacts(primaryMemberRole, req.body as Record<string, unknown>);
+    if (!otherContacts.ok) return res.status(400).json({ error: otherContacts.error });
+    const volunteer = {
+      volunteerParent: volunteerParent === true,
+      volunteerArea: volunteerParent === true ? cleanText(volunteerArea).slice(0, 200) || null : null,
+    };
+    const feeDecision = cleanText(membershipFeeDecision).slice(0, 200) || null;
     // The verified member is the same parent (Mother or Father) on all of their students.
     const recordedRoles = isNewMember ? [] : await db.selectDistinct({ role: studentsTable.primaryMemberRole })
       .from(studentsTable)
@@ -666,10 +695,11 @@ router.post("/", async (req, res) => {
     }
 
     // ── Smart dedup: reuse existing student profile under same member ─────────
-    const fullName = `${firstName.trim()} ${lastName.trim()}`;
-    const identityName = fullName.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase();
+    const fullName = `${firstName} ${lastName}`;
+    const identityName = studentIdentityName(fullName);
     const effectiveDob = dob!.trim();
     const today = templeDate();
+    const yearAliases = curriculumYearAliases(effectiveCurriculumYear);
     // Unvalidated members (every new member) must pay at the Temple Desk after validation.
     const unpaidReason = isValidatedMember(memberCheck.validationStatus) ? null : TEMPLE_DESK_VALIDATION_PAYMENT;
     const newRegistration = await db.transaction(async tx => {
@@ -705,7 +735,7 @@ router.post("/", async (req, res) => {
       if (studentCode?.trim()) {
         candidates = await tx.select({
           id: studentsTable.id, studentCode: studentsTable.studentCode, name: studentsTable.name,
-          curriculumYear: studentsTable.curriculumYear,
+          curriculumYear: studentsTable.curriculumYear, isNewStudent: studentsTable.isNewStudent,
         }).from(studentsTable).where(and(
           eq(studentsTable.memberId, memberId),
           eq(studentsTable.studentCode, studentCode.trim()),
@@ -713,7 +743,7 @@ router.post("/", async (req, res) => {
       } else {
         candidates = await tx.select({
           id: studentsTable.id, studentCode: studentsTable.studentCode, name: studentsTable.name,
-          curriculumYear: studentsTable.curriculumYear,
+          curriculumYear: studentsTable.curriculumYear, isNewStudent: studentsTable.isNewStudent,
         }).from(studentsTable).where(and(
           eq(studentsTable.memberId, memberId),
           sql`lower(regexp_replace(trim(${studentsTable.name}), '\\s+', ' ', 'g')) = ${identityName}`,
@@ -722,7 +752,15 @@ router.post("/", async (req, res) => {
       }
       if (candidates.length > 1) throw new StudentSubjectsError(409, "ambiguous-student-match");
       if (studentCode?.trim() && !candidates.length) throw new StudentSubjectsError(400, "The selected student ID does not belong to this member.");
-      let student = candidates[0];
+      let student: { id: number; studentCode: string; name: string; curriculumYear: string | null } | undefined = candidates[0];
+      if (!student && !(verifiedAdmin && allowPossibleDuplicate === true)) {
+        // The other parent may be a member too. Two parents submitting together wait for each other here.
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`gurukul-student-identity:${identityName}|${effectiveDob}`}))`);
+        const [match] = await studentsUnderOtherMembers(tx, identityName, effectiveDob, memberId);
+        if (match) throw new PossibleDuplicateError(match);
+      }
+      const fullClass = await fullClassMessage(tx, submittedLevelIds, yearAliases);
+      if (fullClass) throw new StudentSubjectsError(409, fullClass);
       // A new student is registering with BHT Gurukul for the first time.
       let firstRegistration = !student;
       if (student) {
@@ -740,26 +778,41 @@ router.post("/", async (req, res) => {
         if (existingRegistration) throw new StudentSubjectsError(409, "current-session-exists");
         const [anyEnrollment] = await tx.select({ id: enrollmentsTable.id }).from(enrollmentsTable)
           .where(eq(enrollmentsTable.studentId, student.id)).limit(1);
-        firstRegistration = registrations.length === 0 && !anyEnrollment;
+        // A student uploaded as returning has no registration on file but was here before.
+        firstRegistration = registrations.length === 0 && !anyEnrollment && candidates[0]!.isNewStudent !== false;
         const profileYearKey = normalizeCurriculumYear(student.curriculumYear);
-        if (!profileYearKey || profileYearKey === currentYearKey) {
-          const [legacyEnrollment] = await tx.select({ id: enrollmentsTable.id }).from(enrollmentsTable)
-            .where(and(
-              eq(enrollmentsTable.studentId, student.id),
-              isNull(enrollmentsTable.registrationId),
-            )).limit(1);
-          if (legacyEnrollment) throw new StudentSubjectsError(409, "current-session-exists");
+        const unregisteredSubjects = and(
+          eq(enrollmentsTable.studentId, student.id),
+          isNull(enrollmentsTable.registrationId),
+          eq(enrollmentsTable.status, "Enrolled"),
+        );
+        // Subjects without a registration are this year's own (imported records) only when the profile says
+        // so and no registration was ever recorded. Otherwise they are leftovers that belong to no year:
+        // they must not block or be charged, unless money was received for them.
+        const importedThisYear = profileYearKey === currentYearKey && registrations.length === 0;
+        const [kept] = await tx.select({ id: enrollmentsTable.id }).from(enrollmentsTable)
+          .leftJoin(paymentsTable, eq(paymentsTable.enrollmentId, enrollmentsTable.id))
+          .where(importedThisYear ? unregisteredSubjects : and(unregisteredSubjects, sql`${paymentsTable.amountPaid} > 0`)).limit(1);
+        if (profileYearKey === currentYearKey || !profileYearKey) {
+          if (kept) {
+            throw new StudentSubjectsError(409, `${student.name} has subjects on file without a registration. Please contact the Gurukul Administration to review them.`);
+          }
+          await tx.update(enrollmentsTable).set({ status: "Withdrawn" }).where(unregisteredSubjects);
         }
         await tx.update(studentsTable).set({
           name: fullName,
           dob: effectiveDob,
-          grade: grade || null,
-          isNewStudent: isNewStudent ?? false,
+          grade,
+          isNewStudent: firstRegistration,
           curriculumYear: effectiveCurriculumYear,
           memberId,
           primaryMemberRole: primaryMemberRole as PrimaryMemberRole,
           address: address.trim(),
+          isActive: true, // registering brings an inactive student back
+          ...otherContacts.fields,
           ...primaryContacts.fields,
+          ...volunteer,
+          membershipFeeDecision: feeDecision,
         }).where(eq(studentsTable.id, student.id));
       } else {
         student = await allocateStudentCode(
@@ -771,17 +824,13 @@ router.post("/", async (req, res) => {
           },
           async code => {
             const [created] = await tx.insert(studentsTable).values({
-              studentCode: code, name: fullName, dob: effectiveDob, grade: grade || null,
-              isNewStudent: isNewStudent ?? true, curriculumYear: effectiveCurriculumYear,
+              studentCode: code, name: fullName, dob: effectiveDob, grade,
+              isNewStudent: true, curriculumYear: effectiveCurriculumYear,
               memberId, primaryMemberRole: primaryMemberRole as PrimaryMemberRole,
-              motherName: motherName?.trim() || null, motherPhone: motherPhone?.trim() || null,
-              motherEmail: motherEmail?.trim() || null, motherEmployer: motherEmployer?.trim() || null,
-              fatherName: fatherName?.trim() || null, fatherPhone: fatherPhone?.trim() || null,
-              fatherEmail: fatherEmail?.trim() || null, fatherEmployer: fatherEmployer?.trim() || null,
-              ...primaryContacts.fields, address: address.trim(),
-              volunteerParent: volunteerParent ?? false, volunteerArea: volunteerArea?.trim() || null,
+              ...otherContacts.fields, ...primaryContacts.fields, address: address.trim(),
+              ...volunteer,
               registrationSource: verifiedAdmin ? "admin" : "public",
-              membershipFeeDecision: membershipFeeDecision?.trim() || null,
+              membershipFeeDecision: feeDecision,
             }).returning({
               id: studentsTable.id,
               studentCode: studentsTable.studentCode,
@@ -802,7 +851,7 @@ router.post("/", async (req, res) => {
       for (const enr of enrollments) {
         const [enrollment] = await tx.insert(enrollmentsTable).values({
           studentId: student.id, registrationId: registration.id,
-          courseLevelId: enr.courseLevelId, sectionId: enr.sectionId ?? null, enrollDate: enr.enrollDate ?? today,
+          courseLevelId: enr.courseLevelId, sectionId: enr.sectionId ?? null, enrollDate: today,
         }).returning({ id: enrollmentsTable.id });
         // Course fees come from Course Management (checked above); discounts are applied on the payment record.
         const courseFeeDue = configuredFee(courseByLevelId.get(enr.courseLevelId)?.fee);
@@ -815,7 +864,7 @@ router.post("/", async (req, res) => {
       // One-time Bag & Supplies fee; the unique (student, fee type) key prevents a second charge.
       if (firstRegistration) {
         if (bagSuppliesFee === null) {
-          throw new StudentSubjectsError(503, "The Bag & Supplies fee is not configured. Please contact the administration.");
+          throw new StudentSubjectsError(503, "The Bag & Supplies fee has not been set, so the registration cannot be completed. Please contact the administration.");
         }
         if (bagSuppliesFee > 0) {
           await tx.insert(studentFeesTable).values({
@@ -875,9 +924,14 @@ router.post("/", async (req, res) => {
       confirmationEmail: memberCheck.email,
     });
   } catch (err: unknown) {
+    if (err instanceof PossibleDuplicateError) {
+      const staff = await getVerifiedOfficeStaff(req);
+      if (!staff) await reportPossibleDuplicate(req, err.match, `${cleanText(req.body?.firstName)} ${cleanText(req.body?.lastName)}`, cleanText(req.body?.newMember?.phone) || Number(req.body?.memberId));
+      return res.status(409).json({ error: possibleDuplicateMessage(err.match, Boolean(staff)), code: "possible-duplicate" });
+    }
     if (err instanceof StudentSubjectsError) {
       if (err.message === "current-session-exists") {
-        return res.status(409).json({ error: "current-session-exists", code: "current-session-exists" });
+        return res.status(409).json({ error: "This student is already registered for this school year.", code: "current-session-exists" });
       }
       if (err.message === "identity-exists") {
         // Admins get the specific reason; parents get a generic message that reveals nothing.
@@ -887,15 +941,15 @@ router.post("/", async (req, res) => {
         });
       }
       if (err.message === "ambiguous-student-match") {
-        return res.status(409).json({ error: "More than one student matches this member, name, and date of birth. Contact the Gurukul office to resolve the records." });
+        return res.status(409).json({ error: "This student is on file more than once, with the same parent, name and date of birth. The Gurukul office needs to merge the duplicate records first." });
       }
-      return res.status(err.statusCode).json({ error: err.message });
+      return res.status(err.statusCode).json({ error: err.message, code: err.code });
     }
     const pg = pgErrorInfo(err);
     if (pg?.code === "23505") {
       req.log.warn({ constraint: pg.constraint }, "Student registration conflict");
       if (pg.constraint === "student_registrations_student_year_uniq") {
-        return res.status(409).json({ error: "current-session-exists", code: "current-session-exists" });
+        return res.status(409).json({ error: "This student is already registered for this school year.", code: "current-session-exists" });
       }
       if (pg.constraint?.startsWith("members_")) {
         return res.status(409).json({ error: genericIdentityError, code: "identity-exists" });
@@ -903,10 +957,9 @@ router.post("/", async (req, res) => {
       if (pg.constraint === "students_student_code_unique") {
         return res.status(409).json({ error: "That student ID is already in use. Please try registering again to receive a new ID." });
       }
-      return res.status(409).json({ error: "This student is already enrolled in one of the selected courses. Duplicate enrollments are not allowed." });
+      return res.status(409).json({ error: "This student is already registered for one of the courses you chose. Remove that course and try again." });
     }
-    req.log.error({ err }, "Failed to register student");
-    res.status(500).json({ error: "Registration could not be completed. Please try again or contact the Gurukul office." });
+    sendFailure(req, res, err, "The registration could not be completed.");
   }
 });
 
@@ -916,7 +969,7 @@ router.patch("/bulk/status", async (req, res) => {
   try {
     const { codes, isActive } = req.body as { codes: string[]; isActive: boolean };
     if (!Array.isArray(codes) || codes.length === 0) {
-      return res.status(400).json({ error: "No student codes provided" });
+      return res.status(400).json({ error: "Select at least one student." });
     }
     await db
       .update(studentsTable)
@@ -931,8 +984,7 @@ router.patch("/bulk/status", async (req, res) => {
     });
     res.json({ success: true, updated: codes.length });
   } catch (err) {
-    req.log.error({ err }, "Failed to bulk update student status");
-    res.status(500).json({ error: "Failed to update student status" });
+    sendFailure(req, res, err, "The students' status could not be changed.");
   }
 });
 
@@ -967,8 +1019,7 @@ router.get("/duplicates", async (req, res) => {
     const duplicates = Array.from(groups.values()).filter(g => g.length > 1);
     res.json(duplicates);
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch duplicate students");
-    res.status(500).json({ error: "Failed to fetch duplicates" });
+    sendFailure(req, res, err, "The check for duplicate students could not be completed.");
   }
 });
 
@@ -978,14 +1029,14 @@ router.post("/merge", async (req, res) => {
   try {
     const { canonicalCode, duplicateCodes } = req.body as { canonicalCode: string; duplicateCodes: string[] };
     if (!canonicalCode || !Array.isArray(duplicateCodes) || duplicateCodes.length === 0) {
-      return res.status(400).json({ error: "canonicalCode and duplicateCodes are required" });
+      return res.status(400).json({ error: "Choose which student record to keep and which ones to merge into it." });
     }
 
     const [canonical] = await db
       .select({ id: studentsTable.id })
       .from(studentsTable)
       .where(eq(studentsTable.studentCode, canonicalCode));
-    if (!canonical) return res.status(404).json({ error: "Canonical student not found" });
+    if (!canonical) return sendGone(res, "student");
 
     const duplicates = await db
       .select({ id: studentsTable.id })
@@ -1013,15 +1064,99 @@ router.post("/merge", async (req, res) => {
 
     res.json({ success: true, merged: duplicateCodes.length });
   } catch (err) {
-    req.log.error({ err }, "Failed to merge students");
-    res.status(500).json({ error: "Failed to merge students" });
+    sendFailure(req, res, err, "The duplicate students could not be merged.");
   }
 });
 
 class StudentSubjectsError extends Error {
-  constructor(public statusCode: number, message: string) {
+  constructor(public statusCode: number, message: string, public code?: string) {
     super(message);
   }
+}
+
+type OtherMemberStudent = { studentCode: string; name: string; memberName: string | null; memberCode: string | null };
+
+class PossibleDuplicateError extends Error {
+  constructor(public match: OtherMemberStudent) {
+    super("possible-duplicate");
+  }
+}
+
+function studentIdentityName(name: string): string {
+  return name.normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase();
+}
+
+/** Students with this name and date of birth who are linked to another member (often the other parent). */
+function studentsUnderOtherMembers(
+  executor: Pick<typeof db, "select">, identityName: string, dob: string, memberId: number,
+): Promise<OtherMemberStudent[]> {
+  return executor.select({
+    studentCode: studentsTable.studentCode, name: studentsTable.name,
+    memberName: membersTable.name, memberCode: membersTable.memberCode,
+  }).from(studentsTable)
+    .leftJoin(membersTable, eq(membersTable.id, studentsTable.memberId))
+    .where(and(
+      sql`${studentsTable.memberId} IS DISTINCT FROM ${memberId}`,
+      sql`lower(regexp_replace(trim(${studentsTable.name}), '\\s+', ' ', 'g')) = ${identityName}`,
+      eq(studentsTable.dob, dob),
+    )).orderBy(asc(studentsTable.id)).limit(1);
+}
+
+/** Gives staff a task (once per student, while the list has room) and an audit entry to follow up on. */
+async function reportPossibleDuplicate(req: Request, match: OtherMemberStudent, studentName: string, triedBy: string | number): Promise<void> {
+  try {
+    const [member] = typeof triedBy === "number" && Number.isSafeInteger(triedBy)
+      ? await db.select({ name: membersTable.name, code: membersTable.memberCode }).from(membersTable).where(eq(membersTable.id, triedBy)) : [];
+    const parent = member ? `${member.name}${member.code ? ` (${member.code})` : ""}` : `a new member, phone ${normalizeMemberPhone(String(triedBy)) ?? "unknown"}`;
+    const title = `Possible duplicate student: ${match.studentCode}`;
+    const tasks = await db.select({ title: adminTasksTable.title, status: adminTasksTable.status }).from(adminTasksTable);
+    if (tasks.some(task => task.title === title && task.status !== "done")) return;
+    if (tasks.length < MAX_ADMIN_TASKS) {
+      await db.insert(adminTasksTable).values({
+        title, priority: "High", createdByName: "Online registration",
+        description: `${parent} tried to register ${studentName}. The same name and date of birth is on file as ${match.studentCode} under ${match.memberName ?? "no member"}${match.memberCode ? ` (${match.memberCode})` : ""}. The registration was stopped. Contact the family to register the student under one membership.`,
+      });
+    }
+    await writeAudit(req, {
+      moduleName: "Student Registration", actionType: "Validate", entityName: title, entityId: match.studentCode,
+      newValue: { alreadyUnder: match.memberName, attemptedBy: parent },
+    });
+  } catch (err) {
+    req.log.error({ err }, "Failed to report a possible duplicate student");
+  }
+}
+
+// Parents are not told whose membership the child is under.
+function possibleDuplicateMessage(match: OtherMemberStudent, staff: boolean): string {
+  return staff
+    ? `${match.name} with this date of birth is already on file as ${match.studentCode} under ${match.memberName ?? "no member"}${match.memberCode ? ` (${match.memberCode})` : ""}. Register the student under that member instead.`
+    : "A student with this name and date of birth is already on file, possibly under the other parent's membership. Please register with that membership, or contact the Gurukul Administration at gurukul@bhtohio.org.";
+}
+
+const EDITOR_OUT_OF_DATE = "This student's courses were changed by someone else after you opened this window. Refresh the page and make your changes again.";
+const keepOneCourse = "Keep at least one course. To stop all classes, mark the student inactive instead.";
+
+/**
+ * For each newly chosen level, the enrollment in another level of the same course whose payment
+ * should follow the student: the level being left now, or one withdrawn earlier this year.
+ */
+async function enrollmentsByNewLevel(
+  executor: Pick<typeof db, "select">,
+  left: { id: number; courseLevelId: number }[],
+  chosen: { id: number; courseId: number }[],
+): Promise<Map<number, number>> {
+  if (!left.length) return new Map();
+  const paid = await executor.select({
+    enrollmentId: enrollmentsTable.id, levelId: enrollmentsTable.courseLevelId, courseId: courseLevelsTable.courseId,
+  }).from(enrollmentsTable)
+    .innerJoin(courseLevelsTable, eq(courseLevelsTable.id, enrollmentsTable.courseLevelId))
+    .innerJoin(paymentsTable, eq(paymentsTable.enrollmentId, enrollmentsTable.id))
+    .where(inArray(enrollmentsTable.id, left.map(row => row.id)))
+    .orderBy(desc(paymentsTable.amountPaid), desc(enrollmentsTable.id));
+  return new Map(chosen.flatMap(level => {
+    const old = paid.find(row => row.courseId === level.courseId && row.levelId !== level.id);
+    return old ? [[level.id, old.enrollmentId] as const] : [];
+  }));
 }
 
 async function publicRegistrationWindowOpen(): Promise<boolean> {
@@ -1095,7 +1230,7 @@ async function reconcileLegacyRegistration(studentCode: string, memberId: number
         new Set(legacyRows.map(row => row.courseLevelId)).size !== legacyRows.length ||
         legacyRows.some(row => !curriculumYearsClearlyMatch(row.courseYear, configuredYear)) ||
         legacyRows.some(row => existingCourseIds.has(row.courseId))) {
-      throw new StudentSubjectsError(409, "Legacy enrollment dates or academic year cannot be confirmed from the course records. Please contact the Gurukul office to review these records.");
+      throw new StudentSubjectsError(409, "This student has older course records without a clear date or school year, so they cannot be changed automatically. Please contact the Gurukul office to review them.");
     }
 
     const registration = existingRegistration ?? (await tx.insert(studentRegistrationsTable).values({
@@ -1178,7 +1313,7 @@ async function currentRegistrationSummary(
         !isIsoCalendarDate(legacyRows[0]!.enrollDate) ||
         new Set(legacyRows.map(row => row.courseId)).size !== legacyRows.length ||
         legacyRows.some(row => !curriculumYearsClearlyMatch(row.courseYear, currentYear.value))) {
-      throw new StudentSubjectsError(409, "Legacy enrollment dates or academic year cannot be confirmed from the course records. Please contact the Gurukul office to review these records.");
+      throw new StudentSubjectsError(409, "This student has older course records without a clear date or school year, so they cannot be changed automatically. Please contact the Gurukul office to review them.");
     }
     return {
       id: null,
@@ -1237,7 +1372,7 @@ async function publicOrAdminMemberAuthorized(req: Parameters<typeof verifyPublic
 // and that student's registration for the current curriculum year, if any.
 router.post("/check-duplicate", async (req, res): Promise<void> => {
   if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: "Request origin could not be verified." });
+    res.status(403).json({ error: WRONG_ORIGIN });
     return;
   }
   const { memberId, firstName, lastName, dob } = (req.body ?? {}) as {
@@ -1248,36 +1383,41 @@ router.post("/check-duplicate", async (req, res): Promise<void> => {
       typeof firstName !== "string" || !firstName.trim() ||
       typeof lastName !== "string" || !lastName.trim() ||
       typeof dob !== "string" || !parseDateOfBirth(dob)) {
-    res.status(400).json({ error: "memberId, firstName, lastName and a valid dob are required." });
+    res.status(400).json({ error: "Enter the student's first name, last name and date of birth." });
     return;
   }
   try {
     if (!await publicOrAdminMemberAuthorized(req, memberNumber)) {
-      res.status(401).json({ error: "Member access could not be verified." });
+      res.status(401).json({ error: "Your email verification has ended. Verify your email again to continue." });
       return;
     }
-    const identityName = `${firstName.trim()} ${lastName.trim()}`
-      .normalize("NFKC").trim().replace(/\s+/g, " ").toLocaleLowerCase();
+    const identityName = studentIdentityName(`${firstName} ${lastName}`);
     const matches = await db.select({
       studentCode: studentsTable.studentCode,
       name: studentsTable.name,
       dob: studentsTable.dob,
       grade: studentsTable.grade,
+      isNewStudent: studentsTable.isNewStudent,
     }).from(studentsTable).where(and(
       eq(studentsTable.memberId, memberNumber),
       sql`lower(regexp_replace(trim(${studentsTable.name}), '\\s+', ' ', 'g')) = ${identityName}`,
       eq(studentsTable.dob, dob.trim()),
     )).limit(2);
     if (matches.length > 1) {
-      res.status(409).json({ error: "More than one student matches this member, name, and date of birth. Contact the Gurukul office to resolve the records." });
-      return;
-    }
-    const student = matches[0] ?? null;
-    if (!student) {
-      res.json({ student: null, currentRegistration: null });
+      res.status(409).json({ error: "This student is on file more than once, with the same parent, name and date of birth. The Gurukul office needs to merge the duplicate records first." });
       return;
     }
     const admin = await getVerifiedOfficeStaff(req);
+    if (!matches[0]) {
+      const [other] = await studentsUnderOtherMembers(db, identityName, dob.trim(), memberNumber);
+      if (other && !admin) await reportPossibleDuplicate(req, other, `${firstName.trim()} ${lastName.trim()}`, memberNumber);
+      res.json({
+        student: null, currentRegistration: null,
+        possibleDuplicate: other ? possibleDuplicateMessage(other, Boolean(admin)) : null,
+      });
+      return;
+    }
+    const { isNewStudent, ...student } = matches[0];
     const canReconcile = Boolean(admin) || await publicRegistrationWindowOpen();
     const currentRegistration = await currentRegistrationSummary(student.studentCode, memberNumber, canReconcile, Boolean(admin));
     // A student with no earlier registration or enrollment is still a new student (Bag & Supplies fee).
@@ -1286,16 +1426,19 @@ router.post("/check-duplicate", async (req, res): Promise<void> => {
       enrollments: sql<number>`(SELECT COUNT(*)::int FROM enrollments e JOIN students s ON s.id = e.student_id WHERE s.student_code = ${student.studentCode})`,
     }).from(sql`(SELECT 1) AS one`);
     res.json({
-      student: { ...student, firstRegistration: Number(history?.registrations ?? 0) === 0 && Number(history?.enrollments ?? 0) === 0 },
+      student: {
+        ...student,
+        firstRegistration: isNewStudent !== false && Number(history?.registrations ?? 0) === 0 && Number(history?.enrollments ?? 0) === 0,
+      },
+      possibleDuplicate: null,
       currentRegistration,
     });
   } catch (err) {
     if (err instanceof StudentSubjectsError) {
-      res.status(err.statusCode).json({ error: err.message });
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
       return;
     }
-    req.log.error({ err }, "Failed to check for a duplicate student");
-    res.status(500).json({ error: "Could not check for an existing student record." });
+    sendFailure(req, res, err, "We could not check whether this student is already on file.");
   }
 });
 
@@ -1303,23 +1446,22 @@ router.post("/check-duplicate", async (req, res): Promise<void> => {
 router.get("/:code/payment-balance", async (req, res): Promise<void> => {
   const memberId = Number(req.query.memberId);
   if (!Number.isSafeInteger(memberId) || memberId < 1) {
-    res.status(400).json({ error: "A valid memberId is required." });
+    res.status(400).json({ error: "The member could not be identified. Refresh the page and try again." });
     return;
   }
   try {
     if (!await publicOrAdminMemberAuthorized(req, memberId)) {
-      res.status(401).json({ error: "Member access could not be verified." });
+      res.status(401).json({ error: "Your email verification has ended. Verify your email again to continue." });
       return;
     }
     const balance = await registrationBalance(db, req.params.code, memberId);
     if (!balance) {
-      res.status(404).json({ error: "No registration was found for this student and member." });
+      res.status(404).json({ error: "This student has no registration under this member." });
       return;
     }
     res.json(balance);
   } catch (err) {
-    req.log.error({ err }, "Failed to load payment balance");
-    res.status(500).json({ error: "Could not load the payment balance." });
+    sendFailure(req, res, err, "The payment balance could not be loaded.");
   }
 });
 
@@ -1327,18 +1469,18 @@ router.get("/:code/payment-balance", async (req, res): Promise<void> => {
 // Administration Desk. Registration stays submitted; unpaid rows record why they are pending.
 router.post("/:code/payment-choice", async (req, res): Promise<void> => {
   if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: "Request origin could not be verified." });
+    res.status(403).json({ error: WRONG_ORIGIN });
     return;
   }
   const { memberId, choice } = (req.body ?? {}) as { memberId?: unknown; choice?: unknown };
   const memberNumber = Number(memberId);
   if (!Number.isSafeInteger(memberNumber) || memberNumber < 1 || choice !== "temple_desk") {
-    res.status(400).json({ error: "memberId and choice \"temple_desk\" are required." });
+    res.status(400).json({ error: "Choose how you want to pay." });
     return;
   }
   try {
     if (!await publicOrAdminMemberAuthorized(req, memberNumber)) {
-      res.status(401).json({ error: "Member access could not be verified." });
+      res.status(401).json({ error: "Your email verification has ended. Verify your email again to continue." });
       return;
     }
     const result = await db.transaction(async tx => {
@@ -1348,13 +1490,12 @@ router.post("/:code/payment-choice", async (req, res): Promise<void> => {
       return { balance: await registrationBalance(tx, req.params.code, memberNumber), reason };
     });
     if (!result) {
-      res.status(404).json({ error: "No registration was found for this student and member." });
+      res.status(404).json({ error: "This student has no registration under this member." });
       return;
     }
     res.json({ success: true, paymentStatus: `Pending – ${result.reason}`, balance: result.balance });
   } catch (err) {
-    req.log.error({ err }, "Failed to record payment choice");
-    res.status(500).json({ error: "Could not record the payment choice." });
+    sendFailure(req, res, err, "Your payment choice could not be saved.");
   }
 });
 
@@ -1369,13 +1510,13 @@ function positiveIds(value: unknown): number[] | null {
 }
 router.post("/:code/mark-paid", async (req, res): Promise<void> => {
   if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: "Request origin could not be verified." });
+    res.status(403).json({ error: WRONG_ORIGIN });
     return;
   }
   try {
     const admin = await getVerifiedOfficeStaff(req);
     if (!admin) {
-      res.status(401).json({ error: "An active admin session is required." });
+      res.status(401).json({ error: ADMIN_SIGN_IN });
       return;
     }
     const body = (req.body ?? {}) as {
@@ -1414,7 +1555,7 @@ router.post("/:code/mark-paid", async (req, res): Promise<void> => {
     const result = await db.transaction(async tx => {
       const [student] = await tx.select({ id: studentsTable.id, name: studentsTable.name })
         .from(studentsTable).where(eq(studentsTable.studentCode, req.params.code));
-      if (!student) throw new StudentSubjectsError(404, "Student not found.");
+      if (!student) throw new StudentSubjectsError(404, "This student is no longer on file. Refresh the page.");
 
       const courses = enrollmentIds.length ? await tx.select({
         paymentId: paymentsTable.id,
@@ -1436,11 +1577,11 @@ router.post("/:code/mark-paid", async (req, res): Promise<void> => {
         .where(and(inArray(studentFeesTable.id, feeIds), eq(studentFeesTable.studentId, student.id)))
         .for("update") : [];
       if (courses.length !== enrollmentIds.length || fees.length !== feeIds.length) {
-        throw new StudentSubjectsError(400, "One or more selected fees do not belong to this student.");
+        throw new StudentSubjectsError(400, "One of the fees you selected is not on this student's record. Refresh the page and select again.");
       }
       // A stale screen must not overwrite a payment someone else already recorded.
       if ([...courses, ...fees].some(item => item.paymentStatus === "Paid")) {
-        throw new StudentSubjectsError(409, "One or more selected fees are already paid. Refresh and try again.");
+        throw new StudentSubjectsError(409, "One of the fees you selected has already been paid. Refresh the page to see the latest balance.");
       }
 
       const items: { item: string; amount: number; previousStatus: string; previousPaid: number }[] = [];
@@ -1485,11 +1626,10 @@ router.post("/:code/mark-paid", async (req, res): Promise<void> => {
     res.json({ success: true, amountReceived: result.total, receivedBy: admin.name, receivedAt });
   } catch (err) {
     if (err instanceof StudentSubjectsError) {
-      res.status(err.statusCode).json({ error: err.message });
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
       return;
     }
-    req.log.error({ err }, "Failed to mark fees as paid");
-    res.status(500).json({ error: "Could not record the payment." });
+    sendFailure(req, res, err, "The payment could not be recorded.");
   }
 });
 
@@ -1497,36 +1637,35 @@ router.post("/:code/mark-paid", async (req, res): Promise<void> => {
 router.get("/:code/current-registration", async (req, res): Promise<void> => {
   const memberId = Number(req.query.memberId);
   if (!Number.isSafeInteger(memberId) || memberId < 1) {
-    res.status(400).json({ error: "A valid memberId is required." });
+    res.status(400).json({ error: "The member could not be identified. Refresh the page and try again." });
     return;
   }
   try {
     if (!await publicOrAdminMemberAuthorized(req, memberId)) {
-      res.status(401).json({ error: "Member access could not be verified." });
+      res.status(401).json({ error: "Your email verification has ended. Verify your email again to continue." });
       return;
     }
     const admin = await getVerifiedOfficeStaff(req);
     const canReconcile = Boolean(admin) || await publicRegistrationWindowOpen();
     const summary = await currentRegistrationSummary(req.params.code, memberId, canReconcile, Boolean(admin));
     if (!summary) {
-      res.status(404).json({ error: "No registration was found for this student and member." });
+      res.status(404).json({ error: "This student has no registration under this member." });
       return;
     }
     res.json(summary);
   } catch (err) {
     if (err instanceof StudentSubjectsError) {
-      res.status(err.statusCode).json({ error: err.message });
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
       return;
     }
-    req.log.error({ err }, "Failed to fetch current student registration");
-    res.status(500).json({ error: "Could not fetch the current student registration." });
+    sendFailure(req, res, err, "The student's current registration could not be loaded.");
   }
 });
 
 // PATCH /api/admin/students/:code/current-registration
 router.patch("/:code/current-registration", async (req, res): Promise<void> => {
   if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: "Request origin could not be verified." });
+    res.status(403).json({ error: WRONG_ORIGIN });
     return;
   }
   const { memberId, mode, subjects, expectedEnrollments } = (req.body ?? {}) as {
@@ -1538,13 +1677,13 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
   if (!Number.isSafeInteger(memberId) || Number(memberId) < 1 ||
       (mode !== "add" && mode !== "change") || !Array.isArray(subjects) ||
       (mode === "change" && !Array.isArray(expectedEnrollments))) {
-    res.status(400).json({ error: "memberId, mode, and subjects are required; change mode also requires expectedEnrollments." });
+    res.status(400).json({ error: "The course changes were incomplete. Refresh the page and choose the courses again." });
     return;
   }
   const memberNumber = Number(memberId);
   try {
     if (!await publicOrAdminMemberAuthorized(req, memberNumber)) {
-      res.status(401).json({ error: "Member access could not be verified." });
+      res.status(401).json({ error: "Your email verification has ended. Verify your email again to continue." });
       return;
     }
     const admin = await getVerifiedOfficeStaff(req);
@@ -1561,7 +1700,7 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
           ((row as { sectionId?: unknown }).sectionId !== null &&
             (!Number.isSafeInteger((row as { sectionId?: unknown }).sectionId) ||
              (row as { sectionId: number }).sectionId < 1))) {
-        res.status(400).json({ error: "Each subject requires a positive courseLevelId and sectionId number or null." });
+        res.status(400).json({ error: "Choose a level for each course." });
         return;
       }
       requested.push({
@@ -1570,7 +1709,11 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
       });
     }
     if (new Set(requested.map(row => row.courseLevelId)).size !== requested.length) {
-      res.status(400).json({ error: "A course level cannot be selected more than once." });
+      res.status(400).json({ error: "The same level was chosen twice. Keep each course only once." });
+      return;
+    }
+    if (mode === "change" && !requested.length) {
+      res.status(400).json({ error: keepOneCourse });
       return;
     }
     const expected = Array.isArray(expectedEnrollments) ? expectedEnrollments.map(row => row as {
@@ -1582,11 +1725,11 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
       !Number.isSafeInteger(row.courseLevelId) || Number(row.courseLevelId) < 1 ||
       !(row.sectionId === null || (Number.isSafeInteger(row.sectionId) && Number(row.sectionId) > 0))
     )) {
-      res.status(400).json({ error: "Expected enrollments contain invalid identifiers." });
+      res.status(400).json({ error: EDITOR_OUT_OF_DATE });
       return;
     }
     if (mode === "change" && new Set(expected.map(row => row.enrollmentId)).size !== expected.length) {
-      res.status(400).json({ error: "Expected enrollments cannot contain duplicate enrollment IDs." });
+      res.status(400).json({ error: EDITOR_OUT_OF_DATE });
       return;
     }
     await db.transaction(async tx => {
@@ -1605,7 +1748,7 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
       }
       const [configuredYear] = await tx.select({ value: portalSettingsTable.value })
         .from(portalSettingsTable).where(eq(portalSettingsTable.key, "registration_curriculum_year"));
-      if (!configuredYear?.value?.trim()) throw new StudentSubjectsError(503, "The current registration year is not configured.");
+      if (!configuredYear?.value?.trim()) throw new StudentSubjectsError(503, "Registration is not ready yet because the school year has not been set. Please contact the administration.");
       const [legacyStudent] = await tx.select({
         id: studentsTable.id,
         curriculumYear: studentsTable.curriculumYear,
@@ -1613,7 +1756,7 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
         eq(studentsTable.studentCode, req.params.code),
         eq(studentsTable.memberId, memberNumber),
       )).for("update");
-      if (!legacyStudent) throw new StudentSubjectsError(404, "No registration was found for this student and member.");
+      if (!legacyStudent) throw new StudentSubjectsError(404, "This student has no registration under this member.");
       const currentYearKey = normalizeCurriculumYear(configuredYear.value);
       const existingYearRegistrations = await tx.select({
         id: studentRegistrationsTable.id,
@@ -1651,7 +1794,7 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
               new Set(legacyEnrollments.map(row => row.courseLevelId)).size !== legacyEnrollments.length ||
               legacyEnrollments.some(row => !curriculumYearsClearlyMatch(row.courseYear, configuredYear.value)) ||
               legacyEnrollments.some(row => linkedCourseIds.has(row.courseId))) {
-            throw new StudentSubjectsError(409, "Legacy enrollment dates or academic year cannot be confirmed from the course records. Please contact the Gurukul office to review these records.");
+            throw new StudentSubjectsError(409, "This student has older course records without a clear date or school year, so they cannot be changed automatically. Please contact the Gurukul office to review them.");
           }
           const registrationId = existingYearRegistration?.id ?? (await tx.insert(studentRegistrationsTable).values({
               studentId: legacyStudent.id,
@@ -1685,10 +1828,10 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
       const registration = registrationRows.find(row =>
         normalizeCurriculumYear(row.curriculumYear) === activeYearKey,
       );
-      if (!registration) throw new StudentSubjectsError(404, "No registration was found for this student and member.");
+      if (!registration) throw new StudentSubjectsError(404, "This student has no registration under this member.");
       const member = await tx.select({ id: membersTable.id, validationStatus: membersTable.validationStatus })
         .from(membersTable).where(eq(membersTable.id, memberNumber)).limit(1);
-      if (!member.length) throw new StudentSubjectsError(404, "The linked member no longer exists.");
+      if (!member.length) throw new StudentSubjectsError(404, "The member linked to this student is no longer on file.");
       // Same payment rule as a new registration: unvalidated members pay at the Temple Desk.
       const unpaidReason = isValidatedMember(member[0].validationStatus) ? null : TEMPLE_DESK_VALIDATION_PAYMENT;
       const enrolledRows = await tx.select({
@@ -1702,14 +1845,14 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
         const snapshot = enrolledRows.map(row => `${row.id}|${row.courseLevelId}|${row.sectionId ?? "null"}`).sort();
         const sent = expected.map(row => `${row.enrollmentId}|${row.courseLevelId}|${row.sectionId === null ? "null" : row.sectionId}`).sort();
         if (snapshot.length !== sent.length || snapshot.some((entry, index) => entry !== sent[index])) {
-          throw new StudentSubjectsError(409, "Student registrations changed since this editor was opened. Refresh and try again.");
+          throw new StudentSubjectsError(409, EDITOR_OUT_OF_DATE, "records-changed");
         }
       }
       const currentDesired = mode === "add"
         ? [...enrolledRows.map(row => ({ courseLevelId: row.courseLevelId, sectionId: row.sectionId })), ...requested]
         : requested;
       if (new Set(currentDesired.map(row => row.courseLevelId)).size !== currentDesired.length) {
-        throw new StudentSubjectsError(400, "A course level cannot be selected more than once.");
+        throw new StudentSubjectsError(400, "The same level was chosen twice. Keep each course only once.");
       }
       const levelIds = currentDesired.map(row => row.courseLevelId);
       const levelRows = levelIds.length ? await tx.select({
@@ -1719,10 +1862,10 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
         .where(and(inArray(courseLevelsTable.id, levelIds), eq(courseLevelsTable.status, "Active"), isNull(coursesTable.archivedAt)))
         : [];
       if (levelRows.length !== levelIds.length || new Set(levelRows.map(row => row.courseId)).size !== levelRows.length) {
-        throw new StudentSubjectsError(400, "Selected course levels are unavailable or include more than one level from a course.");
+        throw new StudentSubjectsError(400, "One of the levels you chose is no longer offered, or two levels of the same course were chosen. Keep one available level per course.");
       }
       const dobDate = parseDateOfBirth(registration.dob);
-      if (!dobDate) throw new StudentSubjectsError(400, "A valid student date of birth is required.");
+      if (!dobDate) throw new StudentSubjectsError(400, "The student's date of birth is missing or not valid. Correct it on the student's record first.");
       // Age is measured on the Session Start Date, as in a new registration (today if not set).
       const [sessionStartRow] = await tx.select({ value: portalSettingsTable.value }).from(portalSettingsTable)
         .where(eq(portalSettingsTable.key, "session_start_date"));
@@ -1740,7 +1883,7 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
       const courseFeeDue = (levelId: number) => {
         const fee = configuredFee(levelRows.find(level => level.id === levelId)?.courseFee);
         if (fee === null) {
-          throw new StudentSubjectsError(400, "A selected course does not have a registration fee configured. Set the course fee in Course Management first.");
+          throw new StudentSubjectsError(400, "One of the courses you chose has no fee set. Set the course fee in Course Management first.");
         }
         return fee.toFixed(2);
       };
@@ -1753,7 +1896,7 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
       )) : [];
       const sectionLevelMap = new Map(sections.map(row => [row.id, row.courseLevelId]));
       if (withSection.some(row => sectionLevelMap.get(row.sectionId!) !== row.courseLevelId)) {
-        throw new StudentSubjectsError(400, "A selected section is inactive or does not belong to its course level.");
+        throw new StudentSubjectsError(400, "One of the sections you chose is no longer available for that level. Refresh the page and choose again.");
       }
       const existingByLevel = await tx.select({
         id: enrollmentsTable.id, courseLevelId: enrollmentsTable.courseLevelId,
@@ -1761,15 +1904,17 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
       }).from(enrollmentsTable).where(eq(enrollmentsTable.registrationId, registration.id)).for("update");
       const existingMap = new Map(existingByLevel.map(row => [row.courseLevelId, row]));
       if (currentDesired.some(row => existingMap.get(row.courseLevelId)?.status === "Completed")) {
-        throw new StudentSubjectsError(409, "A completed course enrollment cannot be re-added.");
+        throw new StudentSubjectsError(409, "The student has already completed one of these levels, so it cannot be added again. Choose another level.");
       }
-      if (mode === "change") {
-        for (const row of enrolledRows) {
-          if (!currentDesired.some(subject => subject.courseLevelId === row.courseLevelId)) {
-            await tx.update(enrollmentsTable).set({ status: "Withdrawn" }).where(eq(enrollmentsTable.id, row.id));
-          }
-        }
+      const enrolledLevelIds = new Set(enrolledRows.map(row => row.courseLevelId));
+      const fullClass = await fullClassMessage(tx, levelIds.filter(levelId => !enrolledLevelIds.has(levelId)), curriculumYearAliases(configuredYear.value));
+      if (fullClass) throw new StudentSubjectsError(409, fullClass);
+      const removed = mode === "change"
+        ? enrolledRows.filter(row => !currentDesired.some(subject => subject.courseLevelId === row.courseLevelId)) : [];
+      if (removed.length) {
+        await tx.update(enrollmentsTable).set({ status: "Withdrawn" }).where(inArray(enrollmentsTable.id, removed.map(row => row.id)));
       }
+      const levelMoves = await enrollmentsByNewLevel(tx, [...removed, ...existingByLevel.filter(row => row.status === "Withdrawn")], levelRows);
       for (const subject of currentDesired) {
         const old = existingMap.get(subject.courseLevelId);
         if (old?.status === "Enrolled") {
@@ -1780,6 +1925,8 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
         if (old?.status === "Withdrawn") {
           await tx.update(enrollmentsTable).set({ status: "Enrolled", sectionId: subject.sectionId })
             .where(eq(enrollmentsTable.id, old.id));
+          const movedFrom = levelMoves.get(subject.courseLevelId);
+          if (movedFrom && await moveCoursePayment(tx, movedFrom, old.id)) continue;
           const [payment] = await tx.select({ id: paymentsTable.id }).from(paymentsTable)
             .where(eq(paymentsTable.enrollmentId, old.id)).limit(1);
           if (!payment) await tx.insert(paymentsTable).values({
@@ -1793,6 +1940,8 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
           studentId: registration.studentId, registrationId: registration.id,
           courseLevelId: subject.courseLevelId, sectionId: subject.sectionId, enrollDate: templeDate(),
         }).returning({ id: enrollmentsTable.id });
+        const movedFrom = levelMoves.get(subject.courseLevelId);
+        if (movedFrom && await moveCoursePayment(tx, movedFrom, enrollment.id)) continue;
         await tx.insert(paymentsTable).values({
           enrollmentId: enrollment.id,
           amountDue: courseFeeDue(subject.courseLevelId),
@@ -1804,24 +1953,23 @@ router.patch("/:code/current-registration", async (req, res): Promise<void> => {
     });
     const fresh = await currentRegistrationSummary(req.params.code, memberNumber);
     if (!fresh) {
-      res.status(404).json({ error: "Registration not found after update." });
+      res.status(404).json({ error: "This registration is no longer on file. Refresh the page." });
       return;
     }
     res.json(fresh);
   } catch (err) {
     if (err instanceof StudentSubjectsError) {
-      res.status(err.statusCode).json({ error: err.message });
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
       return;
     }
-    req.log.error({ err }, "Failed to update current student registration");
-    res.status(500).json({ error: "Student registrations could not be updated." });
+    sendFailure(req, res, err, "The student's courses could not be changed.");
   }
 });
 
 // PATCH /api/admin/students/:code/subjects — replace current course registrations.
 router.patch("/:code/subjects", async (req, res): Promise<void> => {
   if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: "Request origin could not be verified." });
+    res.status(403).json({ error: WRONG_ORIGIN });
     return;
   }
 
@@ -1829,12 +1977,11 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
   try {
     admin = await getVerifiedOfficeStaff(req);
   } catch (err) {
-    req.log.error({ err }, "Failed to verify admin session");
-    res.status(500).json({ error: "Could not verify admin session." });
+    sendFailure(req, res, err, "We could not check your sign-in.");
     return;
   }
   if (!admin) {
-    res.status(401).json({ error: "An active admin session is required." });
+    res.status(401).json({ error: ADMIN_SIGN_IN });
     return;
   }
 
@@ -1844,7 +1991,7 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
     reason?: unknown;
   };
   if (!Array.isArray(subjects) || !Array.isArray(expectedEnrollments)) {
-    res.status(400).json({ error: "subjects and expectedEnrollments must be arrays." });
+    res.status(400).json({ error: EDITOR_OUT_OF_DATE });
     return;
   }
   const changeReason = typeof reason === "string" ? reason.trim() : "";
@@ -1867,7 +2014,7 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
         (!Number.isSafeInteger((row as { sectionId?: unknown }).sectionId) ||
           (row as { sectionId: number }).sectionId < 1))
     ) {
-      res.status(400).json({ error: "Each expected enrollment must include positive enrollmentId and courseLevelId values and a sectionId number or null." });
+      res.status(400).json({ error: EDITOR_OUT_OF_DATE });
       return;
     }
     expectedSnapshot.push({
@@ -1877,11 +2024,11 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
     });
   }
   if (new Set(expectedSnapshot.map(row => row.enrollmentId)).size !== expectedSnapshot.length) {
-    res.status(400).json({ error: "expectedEnrollments cannot contain duplicate enrollment IDs." });
+    res.status(400).json({ error: EDITOR_OUT_OF_DATE });
     return;
   }
   if (new Set(expectedSnapshot.map(row => row.courseLevelId)).size !== expectedSnapshot.length) {
-    res.status(400).json({ error: "expectedEnrollments cannot contain duplicate course levels." });
+    res.status(400).json({ error: EDITOR_OUT_OF_DATE });
     return;
   }
 
@@ -1897,7 +2044,7 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
         (!Number.isSafeInteger((subject as { sectionId?: unknown }).sectionId) ||
           (subject as { sectionId: number }).sectionId < 1))
     ) {
-      res.status(400).json({ error: "Each subject must include a positive courseLevelId and a sectionId number or null." });
+      res.status(400).json({ error: "Choose a level for each course." });
       return;
     }
     desiredSubjects.push({
@@ -1905,9 +2052,13 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
       sectionId: (subject as { sectionId: number | null }).sectionId,
     });
   }
+  if (!desiredSubjects.length) {
+    res.status(400).json({ error: keepOneCourse });
+    return;
+  }
   const desiredLevelIds = desiredSubjects.map(subject => subject.courseLevelId);
   if (new Set(desiredLevelIds).size !== desiredLevelIds.length) {
-    res.status(400).json({ error: "A course level cannot be selected more than once." });
+    res.status(400).json({ error: "The same level was chosen twice. Keep each course only once." });
     return;
   }
 
@@ -1922,7 +2073,7 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
         .from(studentsTable)
         .where(eq(studentsTable.studentCode, req.params.code))
         .for("update");
-      if (!student) throw new StudentSubjectsError(404, "Student not found.");
+      if (!student) throw new StudentSubjectsError(404, "This student is no longer on file. Refresh the page.");
 
       const [yearSetting] = await tx.select({ value: portalSettingsTable.value })
         .from(portalSettingsTable).where(eq(portalSettingsTable.key, "registration_curriculum_year"));
@@ -1934,11 +2085,14 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
           eq(studentRegistrationsTable.studentId, student.id),
           inArray(studentRegistrationsTable.curriculumYear, currentYearAliases),
         )).limit(1).for("update") : [];
-      const sessionEnrollmentCondition = currentRegistration
-        ? eq(enrollmentsTable.registrationId, currentRegistration.id)
-        : normalizeCurriculumYear(student.curriculumYear) === normalizeCurriculumYear(activeYear)
-          ? and(eq(enrollmentsTable.studentId, student.id), isNull(enrollmentsTable.registrationId))
-          : eq(enrollmentsTable.id, -1);
+      // Subjects saved without a registration would belong to no year and never be shown. Registering
+      // also applies the membership, age, policy and fee rules, so it cannot be skipped here.
+      if (!currentRegistration) {
+        throw new StudentSubjectsError(409, activeYear
+          ? `${student.name} is not registered for ${activeYear} yet. Register the student for ${activeYear} and choose the courses there.`
+          : "The registration curriculum year is not configured in Settings.");
+      }
+      const sessionEnrollmentCondition = eq(enrollmentsTable.registrationId, currentRegistration.id);
       const enrollmentRows = await tx
         .select({
           id: enrollmentsTable.id,
@@ -1947,9 +2101,7 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
           status: enrollmentsTable.status,
         })
         .from(enrollmentsTable)
-        .where(currentRegistration
-          ? sessionEnrollmentCondition
-          : and(sessionEnrollmentCondition, eq(enrollmentsTable.studentId, student.id)));
+        .where(sessionEnrollmentCondition);
       const currentEnrolled = enrollmentRows.filter(row => row.status === "Enrolled");
       const currentSnapshot = currentEnrolled
         .map(row => ({
@@ -1967,7 +2119,7 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
           row.sectionId !== expectedSorted[i].sectionId
         )
       ) {
-        throw new StudentSubjectsError(409, "Student registrations changed since this editor was opened. Refresh and try again.");
+        throw new StudentSubjectsError(409, EDITOR_OUT_OF_DATE, "records-changed");
       }
 
       const levelRows = desiredLevelIds.length
@@ -1986,10 +2138,10 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
           ))
         : [];
       if (levelRows.length !== desiredLevelIds.length) {
-        throw new StudentSubjectsError(400, "One or more selected course levels are archived or unavailable.");
+        throw new StudentSubjectsError(400, "One of the levels you chose is no longer offered. Refresh the page and choose again.");
       }
       if (new Set(levelRows.map(row => row.courseId)).size !== levelRows.length) {
-        throw new StudentSubjectsError(400, "Only one level per course may be selected.");
+        throw new StudentSubjectsError(400, "A student can be in only one level of each course. Keep one level per course.");
       }
 
       const requestedSections = desiredSubjects.filter(subject => subject.sectionId !== null);
@@ -2007,7 +2159,7 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
         const sectionLevels = new Map(sections.map(section => [section.id, section.courseLevelId]));
         for (const subject of requestedSections) {
           if (sectionLevels.get(subject.sectionId!) !== subject.courseLevelId) {
-            throw new StudentSubjectsError(400, "A selected section is unavailable or does not belong to its course level.");
+            throw new StudentSubjectsError(400, "One of the sections you chose is no longer available for that level. Refresh the page and choose again.");
           }
         }
       }
@@ -2015,7 +2167,7 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
       const existingByLevel = new Map(enrollmentRows.map(row => [row.courseLevelId, row]));
       for (const levelId of desiredLevelIds) {
         if (existingByLevel.get(levelId)?.status === "Completed") {
-          throw new StudentSubjectsError(409, "A completed course enrollment cannot be re-added.");
+          throw new StudentSubjectsError(409, "The student has already completed one of these levels, so it cannot be added again. Choose another level.");
         }
       }
 
@@ -2032,13 +2184,15 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
         }));
       }
 
-      const desiredByLevel = new Map(desiredSubjects.map(subject => [subject.courseLevelId, subject]));
-      for (const row of currentEnrolled) {
-        if (desiredByLevel.has(row.courseLevelId)) continue;
-        await tx.update(enrollmentsTable)
-          .set({ status: "Withdrawn" })
-          .where(eq(enrollmentsTable.id, row.id));
+      const fullClass = await fullClassMessage(
+        tx, desiredLevelIds.filter(levelId => !currentEnrolled.some(row => row.courseLevelId === levelId)), currentYearAliases,
+      );
+      if (fullClass) throw new StudentSubjectsError(409, fullClass);
+      const removed = currentEnrolled.filter(row => !desiredLevelIds.includes(row.courseLevelId));
+      if (removed.length) {
+        await tx.update(enrollmentsTable).set({ status: "Withdrawn" }).where(inArray(enrollmentsTable.id, removed.map(row => row.id)));
       }
+      const levelMoves = await enrollmentsByNewLevel(tx, [...removed, ...enrollmentRows.filter(row => row.status === "Withdrawn")], levelRows);
 
       const withdrawnPaymentIds = enrollmentRows
         .filter(row => row.status === "Withdrawn" && desiredLevelIds.includes(row.courseLevelId))
@@ -2058,7 +2212,7 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
       });
       // A new subject must have its own configured course fee; fees are never assumed.
       if (paymentNeededLevels.some(subject => levelRows.find(level => level.id === subject.courseLevelId)?.courseFee == null)) {
-        throw new StudentSubjectsError(400, "A selected course does not have a registration fee configured. Set the course fee in Course Management first.");
+        throw new StudentSubjectsError(400, "One of the courses you chose has no fee set. Set the course fee in Course Management first.");
       }
 
       const feeForLevel = (levelId: number) => {
@@ -2080,6 +2234,8 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
           await tx.update(enrollmentsTable)
             .set({ status: "Enrolled", sectionId: subject.sectionId })
             .where(eq(enrollmentsTable.id, existing.id));
+          const movedFrom = levelMoves.get(subject.courseLevelId);
+          if (movedFrom && await moveCoursePayment(tx, movedFrom, existing.id)) continue;
           if (!paymentEnrollmentIds.has(existing.id)) {
             await tx.insert(paymentsTable).values({
               enrollmentId: existing.id,
@@ -2093,11 +2249,13 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
 
         const [enrollment] = await tx.insert(enrollmentsTable).values({
           studentId: student.id,
-          registrationId: currentRegistration?.id ?? null,
+          registrationId: currentRegistration.id,
           courseLevelId: subject.courseLevelId,
           sectionId: subject.sectionId,
           enrollDate: today,
         }).returning({ id: enrollmentsTable.id });
+        const movedFrom = levelMoves.get(subject.courseLevelId);
+        if (movedFrom && await moveCoursePayment(tx, movedFrom, enrollment.id)) continue;
         await tx.insert(paymentsTable).values({
           enrollmentId: enrollment.id,
           amountDue: feeForLevel(subject.courseLevelId),
@@ -2115,7 +2273,6 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
         .from(enrollmentsTable)
         .where(and(
           sessionEnrollmentCondition,
-          ...(!currentRegistration ? [eq(enrollmentsTable.studentId, student.id)] : []),
           eq(enrollmentsTable.status, "Enrolled"),
         ));
       const beforeValue = currentEnrolled.map(row => ({
@@ -2138,7 +2295,7 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
         entityId: req.params.code,
         previousValue: JSON.stringify(beforeValue),
         newValue: JSON.stringify({ subjects: afterValue, reason: changeReason }),
-        curriculumYear: currentRegistration ? activeYear : student.curriculumYear,
+        curriculumYear: activeYear,
         ipAddress: req.socket?.remoteAddress ?? null,
         userAgent: req.get("user-agent") ?? null,
         createdAt: new Date(),
@@ -2149,11 +2306,10 @@ router.patch("/:code/subjects", async (req, res): Promise<void> => {
     res.json({ success: true, enrollments: updated });
   } catch (err) {
     if (err instanceof StudentSubjectsError) {
-      res.status(err.statusCode).json({ error: err.message });
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
       return;
     }
-    req.log.error({ err }, "Failed to update student subjects");
-    res.status(500).json({ error: "Student registrations could not be updated. Please try again." });
+    sendFailure(req, res, err, "The student's courses could not be changed.");
   }
 });
 
@@ -2187,7 +2343,7 @@ router.patch("/:code", async (req, res) => {
       .from(studentsTable)
       .where(eq(studentsTable.studentCode, code));
 
-    if (!existing) return res.status(404).json({ error: "Student not found" });
+    if (!existing) return sendGone(res, "student");
 
     const updates: Record<string, unknown> = {};
 
@@ -2213,7 +2369,7 @@ router.patch("/:code", async (req, res) => {
     if (address         !== undefined) updates.address        = address.trim() || null;
 
     if (Object.keys(updates).length === 0) {
-      return res.status(400).json({ error: "No fields to update" });
+      return res.status(400).json({ error: "Nothing was changed. Edit at least one detail before saving." });
     }
 
     // Build previousValue using only the fields that are being changed
@@ -2234,8 +2390,7 @@ router.patch("/:code", async (req, res) => {
     });
     res.json({ success: true });
   } catch (err) {
-    req.log.error({ err }, "Failed to update student");
-    res.status(500).json({ error: "Failed to update student" });
+    sendFailure(req, res, err, "The student's details could not be saved.");
   }
 });
 
@@ -2248,7 +2403,7 @@ router.patch("/:code/status", async (req, res) => {
       .select({ id: studentsTable.id })
       .from(studentsTable)
       .where(eq(studentsTable.studentCode, req.params.code));
-    if (!existing) return res.status(404).json({ error: "Student not found" });
+    if (!existing) return sendGone(res, "student");
     await db.update(studentsTable).set({ isActive }).where(eq(studentsTable.id, existing.id));
     await writeAudit(req, {
       moduleName: "Student Registration",
@@ -2259,8 +2414,7 @@ router.patch("/:code/status", async (req, res) => {
     });
     res.json({ success: true });
   } catch (err) {
-    req.log.error({ err }, "Failed to update student status");
-    res.status(500).json({ error: "Failed to update status" });
+    sendFailure(req, res, err, "The student's status could not be changed.");
   }
 });
 
@@ -2273,11 +2427,11 @@ function receivedStamp(admin: VerifiedOfficeStaff, paymentStatus: string | undef
 
 // PATCH /api/admin/students/payments/:enrollmentId — update payment details
 router.patch("/payments/:enrollmentId", async (req, res) => {
-  if (!isSameOriginRequest(req)) return res.status(403).json({ error: "Request origin could not be verified." });
+  if (!isSameOriginRequest(req)) return res.status(403).json({ error: WRONG_ORIGIN });
   if (!await requireOfficeStaff(req, res)) return;
   try {
     const enrollmentId = parseInt(req.params.enrollmentId);
-    if (isNaN(enrollmentId)) return res.status(400).json({ error: "Invalid enrollment ID" });
+    if (isNaN(enrollmentId)) return res.status(400).json({ error: "This course registration could not be found. Refresh the page and try again." });
 
     const { amountDue, amountPaid, paymentStatus, paymentMethod, receiptId, paymentDate } = req.body as {
       amountDue?:     number;
@@ -2292,7 +2446,7 @@ router.patch("/payments/:enrollmentId", async (req, res) => {
       .select({ id: paymentsTable.id })
       .from(paymentsTable)
       .where(eq(paymentsTable.enrollmentId, enrollmentId));
-    if (!existing) return res.status(404).json({ error: "Payment record not found" });
+    if (!existing) return sendGone(res, "payment record");
 
     const updates: Record<string, unknown> = {};
     if (amountDue     !== undefined) updates.amountDue     = String(amountDue);
@@ -2304,10 +2458,10 @@ router.patch("/payments/:enrollmentId", async (req, res) => {
     if (paymentDate   !== undefined) updates.paymentDate   = paymentDate   || null;
 
     if (Object.keys(updates).length === 0) {
-      return res.status(400).json({ error: "No fields to update" });
+      return res.status(400).json({ error: "Nothing was changed. Edit at least one detail before saving." });
     }
     const admin = await getVerifiedOfficeStaff(req);
-    if (!admin) return res.status(401).json({ error: "An active admin session is required." });
+    if (!admin) return res.status(401).json({ error: ADMIN_SIGN_IN });
     const stamp = receivedStamp(admin, paymentStatus);
 
     await db.update(paymentsTable).set({ ...updates, ...stamp }).where(eq(paymentsTable.id, existing.id));
@@ -2321,18 +2475,17 @@ router.patch("/payments/:enrollmentId", async (req, res) => {
     });
     res.json({ success: true });
   } catch (err) {
-    req.log.error({ err }, "Failed to update payment");
-    res.status(500).json({ error: "Failed to update payment" });
+    sendFailure(req, res, err, "The payment could not be saved.");
   }
 });
 
 // PATCH /api/admin/students/fees/:feeId — (admin) record payment of a one-time student fee
 router.patch("/fees/:feeId", async (req, res) => {
-  if (!isSameOriginRequest(req)) return res.status(403).json({ error: "Request origin could not be verified." });
+  if (!isSameOriginRequest(req)) return res.status(403).json({ error: WRONG_ORIGIN });
   if (!await requireOfficeStaff(req, res)) return;
   try {
     const feeId = parseInt(req.params.feeId);
-    if (isNaN(feeId)) return res.status(400).json({ error: "Invalid fee id" });
+    if (isNaN(feeId)) return res.status(400).json({ error: "This fee could not be found. Refresh the page and try again." });
     const { amountDue, amountPaid, paymentStatus, paymentMethod, receiptId, paymentDate } = req.body as {
       amountDue?: number; amountPaid?: number; paymentStatus?: "Paid" | "Pending" | "Overdue";
       paymentMethod?: string | null; receiptId?: string | null; paymentDate?: string | null;
@@ -2346,10 +2499,10 @@ router.patch("/fees/:feeId", async (req, res) => {
     if (receiptId !== undefined) updates.receiptId = receiptId || null;
     if (paymentDate !== undefined) updates.paymentDate = paymentDate || null;
     const admin = await getVerifiedOfficeStaff(req);
-    if (!admin) return res.status(401).json({ error: "An active admin session is required." });
+    if (!admin) return res.status(401).json({ error: ADMIN_SIGN_IN });
     const stamp = receivedStamp(admin, paymentStatus);
     const [fee] = await db.update(studentFeesTable).set({ ...updates, ...stamp }).where(eq(studentFeesTable.id, feeId)).returning();
-    if (!fee) return res.status(404).json({ error: "Fee record not found" });
+    if (!fee) return sendGone(res, "fee");
     await writeAudit(req, {
       moduleName: "Student Registration",
       actionType: "Edit",
@@ -2360,15 +2513,14 @@ router.patch("/fees/:feeId", async (req, res) => {
     });
     res.json(fee);
   } catch (err) {
-    req.log.error({ err }, "Failed to update student fee");
-    res.status(500).json({ error: "Failed to update the fee payment" });
+    sendFailure(req, res, err, "The fee payment could not be saved.");
   }
 });
 
 // PATCH /api/admin/students/enrollments/:id/section
 router.patch("/enrollments/:id/section", async (req, res): Promise<void> => {
   if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: "Request origin could not be verified." });
+    res.status(403).json({ error: WRONG_ORIGIN });
     return;
   }
 
@@ -2376,29 +2528,28 @@ router.patch("/enrollments/:id/section", async (req, res): Promise<void> => {
   try {
     admin = await getVerifiedOfficeStaff(req);
   } catch (err) {
-    req.log.error({ err }, "Failed to verify admin session for section update");
-    res.status(500).json({ error: "Could not verify admin session." });
+    sendFailure(req, res, err, "We could not check your sign-in.");
     return;
   }
   if (!admin) {
-    res.status(401).json({ error: "An active admin session is required." });
+    res.status(401).json({ error: ADMIN_SIGN_IN });
     return;
   }
 
   const rawId = Array.isArray(req.params.id) ? req.params.id[0] : req.params.id;
   if (!/^[1-9]\d*$/.test(rawId)) {
-    res.status(400).json({ error: "Invalid enrollment ID." });
+    res.status(400).json({ error: "This course registration could not be found. Refresh the page and try again." });
     return;
   }
   const enrollmentId = Number(rawId);
   if (!Number.isSafeInteger(enrollmentId)) {
-    res.status(400).json({ error: "Invalid enrollment ID." });
+    res.status(400).json({ error: "This course registration could not be found. Refresh the page and try again." });
     return;
   }
 
   const body = req.body ?? {};
   if (!Object.prototype.hasOwnProperty.call(body, "sectionId")) {
-    res.status(400).json({ error: "sectionId must be a positive integer or null." });
+    res.status(400).json({ error: "Choose a section from the list." });
     return;
   }
   const sectionIdValue: unknown = body.sectionId;
@@ -2406,7 +2557,7 @@ router.patch("/enrollments/:id/section", async (req, res): Promise<void> => {
     sectionIdValue !== null &&
     (typeof sectionIdValue !== "number" || !Number.isSafeInteger(sectionIdValue) || sectionIdValue < 1)
   ) {
-    res.status(400).json({ error: "sectionId must be a positive integer or null." });
+    res.status(400).json({ error: "Choose a section from the list." });
     return;
   }
   const sectionId = sectionIdValue as number | null;
@@ -2418,14 +2569,14 @@ router.patch("/enrollments/:id/section", async (req, res): Promise<void> => {
         .select({ studentId: enrollmentsTable.studentId })
         .from(enrollmentsTable)
         .where(eq(enrollmentsTable.id, enrollmentId));
-      if (!initialEnrollment) throw new StudentSubjectsError(404, "Enrollment not found.");
+      if (!initialEnrollment) throw new StudentSubjectsError(404, "This course registration is no longer on file. Refresh the page.");
 
       const [student] = await tx
         .select({ id: studentsTable.id })
         .from(studentsTable)
         .where(eq(studentsTable.id, initialEnrollment.studentId))
         .for("update");
-      if (!student) throw new StudentSubjectsError(404, "Student not found.");
+      if (!student) throw new StudentSubjectsError(404, "This student is no longer on file. Refresh the page.");
 
       const [enrollment] = await tx
         .select({
@@ -2438,10 +2589,10 @@ router.patch("/enrollments/:id/section", async (req, res): Promise<void> => {
         .where(eq(enrollmentsTable.id, enrollmentId))
         .for("update");
       if (!enrollment || enrollment.studentId !== student.id) {
-        throw new StudentSubjectsError(404, "Enrollment not found.");
+        throw new StudentSubjectsError(404, "This course registration is no longer on file. Refresh the page.");
       }
       if (enrollment.status !== "Enrolled") {
-        throw new StudentSubjectsError(409, "Only currently enrolled students can be assigned to a section.");
+        throw new StudentSubjectsError(409, "This student is not currently enrolled in this course, so a section cannot be chosen.");
       }
 
       if (sectionId != null) {
@@ -2453,10 +2604,10 @@ router.patch("/enrollments/:id/section", async (req, res): Promise<void> => {
           .from(courseSectionsTable)
           .where(eq(courseSectionsTable.id, sectionId));
         if (!section || section.status !== "Active") {
-          throw new StudentSubjectsError(400, "Section is unavailable or inactive.");
+          throw new StudentSubjectsError(400, "This section is no longer available. Refresh the page and choose another.");
         }
         if (section.courseLevelId !== enrollment.courseLevelId) {
-          throw new StudentSubjectsError(400, "Section does not belong to this enrollment's level.");
+          throw new StudentSubjectsError(400, "This section belongs to a different level. Choose a section of the student's own level.");
         }
       }
 
@@ -2502,11 +2653,10 @@ router.patch("/enrollments/:id/section", async (req, res): Promise<void> => {
     res.json({ success: true, changed: result.changed });
   } catch (err) {
     if (err instanceof StudentSubjectsError) {
-      res.status(err.statusCode).json({ error: err.message });
+      res.status(err.statusCode).json({ error: err.message, code: err.code });
       return;
     }
-    req.log.error({ err }, "Failed to update enrollment section");
-    res.status(500).json({ error: "Failed to update enrollment section" });
+    sendFailure(req, res, err, "The student's section could not be changed.");
   }
 });
 

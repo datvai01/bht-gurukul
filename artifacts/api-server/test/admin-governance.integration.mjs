@@ -266,7 +266,7 @@ test("role-based route access, authentication and forged cookies are enforced", 
   }
   const evil = await admin("POST", "/api/admin/settings", { key: "bag_supplies_fee", value: "99" }, { origin: "https://evil.example" });
   assert.equal(evil.status, 403);
-  assert.match(evil.body.error, /same-origin/i);
+  assert.match(evil.body.error, /did not come from the Gurukul website/i);
 
   // Operations manager: dashboard/inventory/attendance summary, not back-office settings.
   assert.equal((await ops("GET", "/api/admin/dashboard/summary")).status, 200);
@@ -516,10 +516,10 @@ test("membership types enforce validation, registration-tier protection and in-u
     name: `${TAG} Used`, category: "lifetime", fee: "75", isActive: true,
   });
   assert.equal(usedEdit.status, 409);
-  assert.match(usedEdit.body.error, /1 member\(s\) have this type/i);
+  assert.match(usedEdit.body.error, /1 member has this type/i);
   const usedDelete = await admin("DELETE", `/api/admin/membership-tiers/${used.id}`);
   assert.equal(usedDelete.status, 409);
-  assert.match(usedDelete.body.error, /1 member\(s\) have this type/i);
+  assert.match(usedDelete.body.error, /1 member has this type/i);
   await q("DELETE FROM members WHERE id = $1", [memberId]);
   assert.equal((await admin("DELETE", `/api/admin/membership-tiers/${used.id}`)).status, 200);
   assert.equal((await admin("DELETE", "/api/admin/membership-tiers/999999999")).status, 404);
@@ -615,7 +615,7 @@ test("admin users CRUD validates accounts, syncs coordinator teacher records and
   assert.equal((await q("SELECT status FROM teachers WHERE id = $1", [coordTeacherId]))[0].status, "Inactive");
   const blockedLogin = await client()("POST", "/api/auth/admin-login", { credential: updatedPhone, secret: createdCoord.body.pin });
   assert.equal(blockedLogin.status, 403);
-  assert.match(blockedLogin.body.error, /inactive/i);
+  assert.match(blockedLogin.body.error, /turned off/i);
   assert.equal((await admin("PATCH", `/api/admin/admin-users/${coordId}/status`, { status: "active" })).status, 200);
   assert.equal((await q("SELECT status FROM teachers WHERE id = $1", [coordTeacherId]))[0].status, "Active");
   assert.equal((await admin("PATCH", `/api/admin/admin-users/${coordId}/status`, { status: "paused" })).status, 400);
@@ -1178,7 +1178,7 @@ test("auth endpoints validate input, throttle guesses, consume challenge codes o
   for (let attempt = 1; attempt <= 4; attempt++) {
     const res = await anon("POST", "/api/auth/pin-login", { phone: lockPhone, pin: "0000" });
     assert.equal(res.status, 401, `attempt ${attempt}: ${JSON.stringify(res.body)}`);
-    assert.match(res.body.error, /Invalid phone number or PIN/i);
+    assert.match(res.body.error, /phone number or PIN is not correct/i);
   }
   const fifth = await anon("POST", "/api/auth/pin-login", { phone: lockPhone, pin: "0000" });
   assert.equal(fifth.status, 429);

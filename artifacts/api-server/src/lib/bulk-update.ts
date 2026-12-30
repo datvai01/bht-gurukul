@@ -81,7 +81,7 @@ export function studentCells(student: Partial<StudentRow>, memberCode: string | 
     primaryParent: role === "mother" ? "Mother" : role === "father" ? "Father" : "",
     motherName: student.motherName ?? "", motherPhone: phoneCell(student.motherPhone), motherEmail: student.motherEmail ?? "", motherEmployer: student.motherEmployer ?? "",
     fatherName: student.fatherName ?? "", fatherPhone: phoneCell(student.fatherPhone), fatherEmail: student.fatherEmail ?? "", fatherEmployer: student.fatherEmployer ?? "",
-    active: YES_NO(student.isActive ?? true),
+    active: YES_NO(student.isActive ?? true), returning: YES_NO(!(student.isNewStudent ?? true)),
   };
 }
 
@@ -304,6 +304,11 @@ export async function planBulkUpdate(executor: Executor, workbook: ParsedWorkboo
       if (typeof active !== "boolean") errors.push("Active must be Yes or No.");
       else values.isActive = active;
     }
+    if ("returning" in touched) {
+      const returning = touched.returning === null ? undefined : yesNo(touched.returning);
+      if (typeof returning !== "boolean") errors.push("Returning Student must be Yes or No.");
+      else values.isNewStudent = !returning;
+    }
     // The primary parent's name, phone and email come from the member when left blank.
     const role = (values.primaryMemberRole ?? existing?.primaryMemberRole) as PrimaryMemberRole | null | undefined;
     const contactsTouched = !existing || values.primaryMemberRole !== undefined || (role && ["Name", "Phone", "Email"].some(part => `${role}${part}` in touched));
@@ -385,7 +390,7 @@ export async function applyBulkUpdate(workbook: ParsedWorkbook, digest: string, 
       if (row.action !== "add") continue;
       await tx.insert(studentsTable).values({
         ...row.values, name: row.values.name!, studentCode: formatStudentCode(++number),
-        memberId: row.member?.id ?? newMembers.get(row.memberRow!)!.id, isNewStudent: true, registrationSource: "admin",
+        memberId: row.member?.id ?? newMembers.get(row.memberRow!)!.id, isNewStudent: row.values.isNewStudent ?? true, registrationSource: "admin",
       });
     }
     return plan;

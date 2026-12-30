@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { coursesTable, courseLevelsTable, courseSectionsTable } from "@workspace/db/schema";
 import { asc, isNull } from "drizzle-orm";
+import { sendFailure } from "../lib/failure";
 
 const router: IRouter = Router();
 
@@ -61,8 +62,7 @@ router.get("/", async (req, res) => {
       })
     );
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch courses");
-    res.status(500).json({ error: "Failed to fetch courses" });
+    sendFailure(req, res, err, "The courses could not be loaded.");
   }
 });
 

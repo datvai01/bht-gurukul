@@ -3,6 +3,7 @@ import { db } from "@workspace/db";
 import { attendanceRecordsTable, courseLevelsTable, coursesTable, studentsTable } from "@workspace/db/schema";
 import { and, eq } from "drizzle-orm";
 import { levelScope, staffOf } from "../../lib/staff-session";
+import { sendFailure } from "../../lib/failure";
 
 const router = Router();
 
@@ -10,7 +11,7 @@ const router = Router();
 async function mayUseLevel(req: Request, res: Response, levelId: number): Promise<boolean> {
   const scope = await levelScope(staffOf(req)!);
   if (scope === null || scope.has(levelId)) return true;
-  res.status(403).json({ error: "This class is not assigned to you." });
+  res.status(403).json({ error: "This class is not assigned to you. Ask an administrator to assign it in Course Management." });
   return false;
 }
 
@@ -36,7 +37,7 @@ router.get("/levels", async (req, res) => {
 });
 
 // GET /api/admin/attendance/summary — aggregated % per session date (dashboard chart)
-router.get("/summary", async (_req, res) => {
+router.get("/summary", async (req, res) => {
   try {
     const rows = await db
       .select({
@@ -65,15 +66,15 @@ router.get("/summary", async (_req, res) => {
           : 0,
       }))
     );
-  } catch {
-    return res.status(500).json({ error: "Failed to fetch attendance summary" });
+  } catch (err) {
+    return sendFailure(req, res, err, "The attendance summary could not be loaded.");
   }
 });
 
 // GET /api/admin/attendance/history?levelId=X
 router.get("/history", async (req, res) => {
   const levelId = Number(req.query.levelId);
-  if (!levelId) return res.status(400).json({ error: "levelId is required" });
+  if (!levelId) return res.status(400).json({ error: "Choose a class first." });
   if (!await mayUseLevel(req, res, levelId)) return;
 
   const rows = await db
@@ -98,7 +99,7 @@ router.get("/history", async (req, res) => {
 router.get("/", async (req, res) => {
   const levelId = Number(req.query.levelId);
   const date    = String(req.query.date ?? "");
-  if (!levelId || !date) return res.status(400).json({ error: "levelId and date are required" });
+  if (!levelId || !date) return res.status(400).json({ error: "Choose a class and a date first." });
   if (!await mayUseLevel(req, res, levelId)) return;
 
   const rows = await db
@@ -128,30 +129,36 @@ router.post("/", async (req, res) => {
   };
 
   if (!courseLevelId || !date || !Array.isArray(records)) {
-    return res.status(400).json({ error: "courseLevelId, date, and records are required" });
+    return res.status(400).json({ error: "Choose a class and a date, and mark the students, before saving attendance." });
   }
   if (!await mayUseLevel(req, res, Number(courseLevelId))) return;
   const recordedBy = staffOf(req)!.name;
 
-  await db
-    .delete(attendanceRecordsTable)
-    .where(
-      and(
-        eq(attendanceRecordsTable.courseLevelId, courseLevelId),
-        eq(attendanceRecordsTable.date, date),
-      ),
-    );
-
-  if (records.length > 0) {
-    await db.insert(attendanceRecordsTable).values(
-      records.map(r => ({
-        courseLevelId,
-        date,
-        studentId:  r.studentId,
-        status:     r.status,
-        recordedBy,
-      })),
-    );
+  try {
+    // One transaction, so a failure never loses the attendance that was saved before.
+    await db.transaction(async tx => {
+      await tx
+        .delete(attendanceRecordsTable)
+        .where(
+          and(
+            eq(attendanceRecordsTable.courseLevelId, courseLevelId),
+            eq(attendanceRecordsTable.date, date),
+          ),
+        );
+      if (records.length > 0) {
+        await tx.insert(attendanceRecordsTable).values(
+          records.map(r => ({
+            courseLevelId,
+            date,
+            studentId:  r.studentId,
+            status:     r.status,
+            recordedBy,
+          })),
+        );
+      }
+    });
+  } catch (err) {
+    return sendFailure(req, res, err, "The attendance could not be saved, and nothing was changed.");
   }
 
   return res.json({ success: true, count: records.length });

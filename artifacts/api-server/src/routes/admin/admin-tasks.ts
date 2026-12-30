@@ -3,8 +3,11 @@ import { db } from "@workspace/db";
 import { adminUsersTable, adminTasksTable } from "@workspace/db/schema";
 import { eq, or, desc, sql } from "drizzle-orm";
 import { staffOf } from "../../lib/staff-session";
+import { sendFailure, sendGone } from "../../lib/failure";
 
 const router: IRouter = Router();
+
+export const MAX_ADMIN_TASKS = 10;
 
 // The signed-in admin account. Tasks reference admin_users ids, so teacher logins never match.
 function resolveActor(req: Request): { id: number; name: string; role: string } | null {
@@ -51,7 +54,7 @@ router.get("/", async (req, res) => {
     const actor = resolveActor(req);
 
     if (!hasAdminTasksAccess(actor)) {
-      return res.status(403).json({ error: "Admin or super_admin role required" });
+      return res.status(403).json({ error: "Only administrators can use tasks." });
     }
 
     let rows: typeof adminTasksTable.$inferSelect[];
@@ -78,8 +81,7 @@ router.get("/", async (req, res) => {
 
     res.json(rows.map(mapTask));
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch admin tasks");
-    res.status(500).json({ error: "Failed to fetch admin tasks" });
+    sendFailure(req, res, err, "The tasks could not be loaded.");
   }
 });
 
@@ -91,27 +93,27 @@ router.post("/", async (req, res) => {
     const actor = resolveActor(req);
 
     if (!actor) {
-      return res.status(401).json({ error: "Authenticated actor required to create a task" });
+      return res.status(401).json({ error: "Please sign in again before adding a task." });
     }
     if (!hasAdminTasksAccess(actor)) {
-      return res.status(403).json({ error: "Admin or super_admin role required" });
+      return res.status(403).json({ error: "Only administrators can use tasks." });
     }
 
     const { title, description, assignedToId, assignedToName, priority, status, dueDate, reminderDate } = req.body;
 
     if (!title?.trim()) {
-      return res.status(400).json({ error: "Title is required" });
+      return res.status(400).json({ error: "Enter a title for the task." });
     }
     if (title.trim().length > 500) {
-      return res.status(400).json({ error: "Title must be 500 characters or fewer" });
+      return res.status(400).json({ error: "The title is too long. Keep it to 500 characters or fewer." });
     }
 
     // Enforce 10-task limit (count all non-deleted tasks regardless of status)
     const [{ count }] = await db
       .select({ count: sql<number>`count(*)::int` })
       .from(adminTasksTable);
-    if (count >= 10) {
-      return res.status(400).json({ error: "Task limit reached. You can have at most 10 tasks. Please delete a task before adding a new one." });
+    if (count >= MAX_ADMIN_TASKS) {
+      return res.status(400).json({ error: "The task list is full: it holds at most 10 tasks, including finished ones. Delete a task before adding a new one." });
     }
 
     // Resolve assignee name server-side if id given but name missing
@@ -144,8 +146,7 @@ router.post("/", async (req, res) => {
 
     res.json(mapTask(item));
   } catch (err) {
-    req.log.error({ err }, "Failed to create admin task");
-    res.status(500).json({ error: "Failed to create admin task" });
+    sendFailure(req, res, err, "The task could not be added.");
   }
 });
 
@@ -187,10 +188,10 @@ router.put("/:id", async (req, res) => {
     const actor = resolveActor(req);
 
     if (!hasAdminTasksAccess(actor)) {
-      return res.status(403).json({ error: "Admin or super_admin role required" });
+      return res.status(403).json({ error: "Only administrators can use tasks." });
     }
     if (!(await canEdit(id, actor))) {
-      return res.status(403).json({ error: "Not authorized to edit this task" });
+      return res.status(403).json({ error: "Only the person who created this task, or the super admin, can change it." });
     }
 
     const { title, description, assignedToId, assignedToName, priority, status, dueDate, reminderDate } = req.body;
@@ -224,11 +225,10 @@ router.put("/:id", async (req, res) => {
       .where(eq(adminTasksTable.id, id))
       .returning();
 
-    if (!item) return res.status(404).json({ error: "Task not found" });
+    if (!item) return sendGone(res, "task");
     res.json(mapTask(item));
   } catch (err) {
-    req.log.error({ err }, "Failed to update admin task");
-    res.status(500).json({ error: "Failed to update admin task" });
+    sendFailure(req, res, err, "The task could not be saved.");
   }
 });
 
@@ -241,10 +241,10 @@ router.patch("/:id/status", async (req, res) => {
     const actor = resolveActor(req);
 
     if (!hasAdminTasksAccess(actor)) {
-      return res.status(403).json({ error: "Admin or super_admin role required" });
+      return res.status(403).json({ error: "Only administrators can use tasks." });
     }
     if (!(await canUpdateStatus(id, actor))) {
-      return res.status(403).json({ error: "Not authorized to update this task" });
+      return res.status(403).json({ error: "Only the person who created this task, the person it is assigned to, or the super admin can change its status." });
     }
 
     const { status } = req.body;
@@ -256,11 +256,10 @@ router.patch("/:id/status", async (req, res) => {
       .where(eq(adminTasksTable.id, id))
       .returning();
 
-    if (!item) return res.status(404).json({ error: "Task not found" });
+    if (!item) return sendGone(res, "task");
     res.json(mapTask(item));
   } catch (err) {
-    req.log.error({ err }, "Failed to update task status");
-    res.status(500).json({ error: "Failed to update task status" });
+    sendFailure(req, res, err, "The task's status could not be changed.");
   }
 });
 
@@ -272,17 +271,16 @@ router.delete("/:id", async (req, res) => {
     const actor = resolveActor(req);
 
     if (!hasAdminTasksAccess(actor)) {
-      return res.status(403).json({ error: "Admin or super_admin role required" });
+      return res.status(403).json({ error: "Only administrators can use tasks." });
     }
     if (!(await canEdit(id, actor))) {
-      return res.status(403).json({ error: "Not authorized to delete this task" });
+      return res.status(403).json({ error: "Only the person who created this task, or the super admin, can delete it." });
     }
 
     await db.delete(adminTasksTable).where(eq(adminTasksTable.id, id));
     res.json({ success: true });
   } catch (err) {
-    req.log.error({ err }, "Failed to delete admin task");
-    res.status(500).json({ error: "Failed to delete admin task" });
+    sendFailure(req, res, err, "The task could not be deleted.");
   }
 });
 

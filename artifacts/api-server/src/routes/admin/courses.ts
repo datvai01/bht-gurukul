@@ -14,6 +14,8 @@ import {
 } from "@workspace/db/schema";
 import { eq, sql, isNull, and } from "drizzle-orm";
 import { levelScope, staffOf } from "../../lib/staff-session";
+import { classSize } from "../../lib/registration-rules";
+import { sendFailure, sendGone } from "../../lib/failure";
 
 const router: IRouter = Router();
 
@@ -46,12 +48,14 @@ router.use(async (req, res, next) => {
       allowed = staff.assignedCourseId !== null && await courseIdForPath(req.path) === staff.assignedCourseId;
     }
     if (allowed) return next();
-    res.status(403).json({ error: "This course is not assigned to you." });
+    res.status(403).json({ error: "You can change only the course assigned to you. Ask an administrator for help with other courses." });
   } catch (err) {
-    req.log.error({ err }, "Failed to check course access");
-    res.status(500).json({ error: "Could not check course access." });
+    sendFailure(req, res, err, "We could not check which course is assigned to you.");
   }
 });
+
+/** "1 student is" / "3 students are" */
+const studentsAre = (count: number) => count === 1 ? "1 student is" : `${count} students are`;
 
 // ─── Build helpers ────────────────────────────────────────────────────────────
 
@@ -137,7 +141,7 @@ async function buildAdminCourses(includeArchived = false, teacherCourseIds?: num
           className: l.className,
           teacher:   teacherNames.join(" / ") || "TBD",
           enrolled:  countMap[l.id] ?? 0,
-          capacity:  l.capacity,
+          capacity:  classSize(l.capacity, sections.filter((s) => s.courseLevelId === l.id)),
           status:    l.status,
           sections:  levelSections,
         };
@@ -179,8 +183,7 @@ router.get("/", async (req, res) => {
 
     res.json(await buildAdminCourses(includeArchived, undefined));
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch admin courses");
-    res.status(500).json({ error: "Failed to fetch admin courses" });
+    sendFailure(req, res, err, "The courses could not be loaded.");
   }
 });
 
@@ -196,10 +199,10 @@ router.post("/", async (req, res) => {
       numSectionsPerLevel?: number; curriculumYear?: string;
     };
 
-    if (!name?.trim()) return res.status(400).json({ error: "Course name is required" });
+    if (!name?.trim()) return res.status(400).json({ error: "Enter a name for the course." });
 
     const existing = await db.select().from(coursesTable).where(eq(coursesTable.name, name.trim()));
-    if (existing.length > 0) return res.status(409).json({ error: "A course with this name already exists" });
+    if (existing.length > 0) return res.status(409).json({ error: `A course named "${name.trim()}" already exists. Choose another name, or change the existing course.` });
 
     const [course] = await db
       .insert(coursesTable)
@@ -247,8 +250,7 @@ router.post("/", async (req, res) => {
     });
     res.status(201).json(created);
   } catch (err) {
-    req.log.error({ err }, "Failed to create course");
-    res.status(500).json({ error: "Failed to create course" });
+    sendFailure(req, res, err, "The course could not be added.");
   }
 });
 
@@ -263,7 +265,7 @@ router.put("/:id", async (req, res) => {
         .select()
         .from(coursesTable)
         .where(and(eq(coursesTable.name, name.trim()), sql`id != ${id}`));
-      if (conflict.length > 0) return res.status(409).json({ error: "A course with this name already exists" });
+      if (conflict.length > 0) return res.status(409).json({ error: `A course named "${name.trim()}" already exists. Choose another name, or change the existing course.` });
     }
 
     // Resolve fee: empty string or null clears it; a valid number sets it
@@ -288,6 +290,7 @@ router.put("/:id", async (req, res) => {
       .where(eq(coursesTable.id, id));
 
     const updated = (await buildAdminCourses(true)).find((c) => c.id === id);
+    if (!updated) return sendGone(res, "course");
     await writeAudit(req, {
       moduleName: "Course Management",
       actionType: "Edit",
@@ -297,8 +300,7 @@ router.put("/:id", async (req, res) => {
     });
     res.json(updated);
   } catch (err) {
-    req.log.error({ err }, "Failed to update course");
-    res.status(500).json({ error: "Failed to update course" });
+    sendFailure(req, res, err, "The course could not be saved.");
   }
 });
 
@@ -307,7 +309,7 @@ router.patch("/:id/archive", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     const course = await db.select().from(coursesTable).where(eq(coursesTable.id, id));
-    if (!course[0]) return res.status(404).json({ error: "Course not found" });
+    if (!course[0]) return sendGone(res, "course");
 
     const isArchived = course[0].archivedAt !== null;
     await db
@@ -323,8 +325,7 @@ router.patch("/:id/archive", async (req, res) => {
     });
     res.json({ archived: !isArchived });
   } catch (err) {
-    req.log.error({ err }, "Failed to archive course");
-    res.status(500).json({ error: "Failed to archive course" });
+    sendFailure(req, res, err, "The course could not be archived or restored.");
   }
 });
 
@@ -342,7 +343,7 @@ router.delete("/:id", async (req, res) => {
         .from(enrollmentsTable)
         .where(sql`${enrollmentsTable.courseLevelId} = ANY(ARRAY[${sql.raw(levelIds.join(","))}]::int[]) AND ${enrollmentsTable.status} = 'Enrolled'`);
       if ((enrolled[0]?.count ?? 0) > 0) {
-        return res.status(400).json({ error: `Cannot delete: ${enrolled[0].count} student(s) enrolled. Archive instead.` });
+        return res.status(400).json({ error: `This course cannot be deleted because ${studentsAre(enrolled[0].count)} enrolled in it. Archive the course instead: it is hidden but nothing is lost.` });
       }
     }
 
@@ -356,8 +357,7 @@ router.delete("/:id", async (req, res) => {
     });
     res.json({ success: true });
   } catch (err) {
-    req.log.error({ err }, "Failed to delete course");
-    res.status(500).json({ error: "Failed to delete course" });
+    sendFailure(req, res, err, "The course could not be deleted.");
   }
 });
 
@@ -373,7 +373,7 @@ router.post("/:id/levels", async (req, res) => {
       .select()
       .from(courseLevelsTable)
       .where(and(eq(courseLevelsTable.courseId, courseId), eq(courseLevelsTable.levelNumber, levelNumber)));
-    if (existing.length > 0) return res.status(409).json({ error: `Level ${levelNumber} already exists for this course` });
+    if (existing.length > 0) return res.status(409).json({ error: `This course already has a Level ${levelNumber}. Choose another level number.` });
 
     const [level] = await db
       .insert(courseLevelsTable)
@@ -388,8 +388,7 @@ router.post("/:id/levels", async (req, res) => {
     });
     res.status(201).json(level);
   } catch (err) {
-    req.log.error({ err }, "Failed to add level");
-    res.status(500).json({ error: "Failed to add level" });
+    sendFailure(req, res, err, "The level could not be added.");
   }
 });
 
@@ -408,6 +407,7 @@ router.put("/levels/:id", async (req, res) => {
       })
       .where(eq(courseLevelsTable.id, id))
       .returning();
+    if (!level) return sendGone(res, "level");
     await writeAudit(req, {
       moduleName: "Course Management",
       actionType: "Edit",
@@ -417,8 +417,7 @@ router.put("/levels/:id", async (req, res) => {
     });
     res.json(level);
   } catch (err) {
-    req.log.error({ err }, "Failed to update course level");
-    res.status(500).json({ error: "Failed to update course level" });
+    sendFailure(req, res, err, "The level could not be saved.");
   }
 });
 
@@ -432,7 +431,7 @@ router.delete("/levels/:id", async (req, res) => {
       .where(and(eq(enrollmentsTable.courseLevelId, id), sql`${enrollmentsTable.status} = 'Enrolled'`));
 
     if ((enrolled[0]?.count ?? 0) > 0) {
-      return res.status(400).json({ error: `Cannot delete: ${enrolled[0].count} student(s) enrolled in this level` });
+      return res.status(400).json({ error: `This level cannot be deleted because ${studentsAre(enrolled[0].count)} enrolled in it. Move them to another level first.` });
     }
 
     await db.delete(courseLevelsTable).where(eq(courseLevelsTable.id, id));
@@ -444,8 +443,7 @@ router.delete("/levels/:id", async (req, res) => {
     });
     res.json({ success: true });
   } catch (err) {
-    req.log.error({ err }, "Failed to delete level");
-    res.status(500).json({ error: "Failed to delete level" });
+    sendFailure(req, res, err, "The level could not be deleted.");
   }
 });
 
@@ -477,8 +475,7 @@ router.get("/levels/:id/sections", async (req, res) => {
 
     res.json(sectionRows);
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch sections");
-    res.status(500).json({ error: "Failed to fetch sections" });
+    sendFailure(req, res, err, "The sections could not be loaded.");
   }
 });
 
@@ -488,7 +485,7 @@ router.post("/levels/:id/sections", async (req, res) => {
     const levelId = parseInt(req.params.id);
     // Sections have no timing of their own; class timing is set on the course.
     const { sectionName, capacity } = req.body;
-    if (!sectionName?.trim()) return res.status(400).json({ error: "Section name is required" });
+    if (!sectionName?.trim()) return res.status(400).json({ error: "Enter a name for the section." });
 
     const [section] = await db
       .insert(courseSectionsTable)
@@ -503,8 +500,7 @@ router.post("/levels/:id/sections", async (req, res) => {
     });
     res.status(201).json(section);
   } catch (err) {
-    req.log.error({ err }, "Failed to create section");
-    res.status(500).json({ error: "Failed to create section" });
+    sendFailure(req, res, err, "The section could not be added.");
   }
 });
 
@@ -522,6 +518,7 @@ router.put("/sections/:id", async (req, res) => {
       })
       .where(eq(courseSectionsTable.id, id))
       .returning();
+    if (!section) return sendGone(res, "section");
     await writeAudit(req, {
       moduleName: "Course Management",
       actionType: "Edit",
@@ -531,8 +528,7 @@ router.put("/sections/:id", async (req, res) => {
     });
     res.json(section);
   } catch (err) {
-    req.log.error({ err }, "Failed to update section");
-    res.status(500).json({ error: "Failed to update section" });
+    sendFailure(req, res, err, "The section could not be saved.");
   }
 });
 
@@ -549,8 +545,7 @@ router.delete("/sections/:id", async (req, res) => {
     });
     res.json({ success: true });
   } catch (err) {
-    req.log.error({ err }, "Failed to delete section");
-    res.status(500).json({ error: "Failed to delete section" });
+    sendFailure(req, res, err, "The section could not be deleted.");
   }
 });
 
@@ -605,6 +600,7 @@ router.post("/sections/:id/assign", async (req, res) => {
       const otherAssignments = await db
         .select({
           sectionName: courseSectionsTable.sectionName,
+          courseName:  coursesTable.name,
           schedule:    coursesTable.schedule,
         })
         .from(sectionAssignmentsTable)
@@ -623,7 +619,7 @@ router.post("/sections/:id/assign", async (req, res) => {
         const otherRange = parseScheduleRange(other.schedule);
         if (otherRange && timesOverlap(targetRange, otherRange)) {
           return res.status(409).json({
-            error: `Schedule conflict: this teacher is already assigned to "${other.sectionName}" (${other.schedule}), which meets at the same time as this section's course.`,
+            error: `Schedule conflict: this person already teaches "${other.sectionName}" in ${other.courseName} (${other.schedule}), which meets at the same time. Choose someone else, or remove them from that section first.`,
           });
         }
       }
@@ -646,8 +642,7 @@ router.post("/sections/:id/assign", async (req, res) => {
 
     res.json({ success: true });
   } catch (err) {
-    req.log.error({ err }, "Failed to assign teacher to section");
-    res.status(500).json({ error: "Failed to assign teacher" });
+    sendFailure(req, res, err, "The staff member could not be assigned to this section.");
   }
 });
 
@@ -661,8 +656,7 @@ router.delete("/sections/:sectionId/unassign/:teacherId", async (req, res) => {
       .where(and(eq(sectionAssignmentsTable.sectionId, sectionId), eq(sectionAssignmentsTable.teacherId, teacherId)));
     res.json({ success: true });
   } catch (err) {
-    req.log.error({ err }, "Failed to unassign teacher");
-    res.status(500).json({ error: "Failed to unassign teacher" });
+    sendFailure(req, res, err, "The staff member could not be removed from this section.");
   }
 });
 
@@ -710,8 +704,7 @@ router.get("/levels/:id/students", async (req, res) => {
     res.json(showPayments ? rows
       : rows.map(({ paymentStatus: _s, amountDue: _d, amountPaid: _p, paymentDate: _t, ...student }) => student));
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch level students");
-    res.status(500).json({ error: "Failed to fetch level students" });
+    sendFailure(req, res, err, "The students in this class could not be loaded.");
   }
 });
 

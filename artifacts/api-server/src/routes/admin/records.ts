@@ -21,6 +21,7 @@ import {
 import { deleteRecords, planDeletion, type DeletionRequest } from "../../lib/delete-records";
 import { loadFeeContext } from "../../lib/membership-fees";
 import { pgErrorInfo } from "../../lib/pg-error";
+import { ADMIN_SIGN_IN, WRONG_ORIGIN, sendFailure } from "../../lib/failure";
 
 const router: IRouter = Router();
 const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
@@ -28,11 +29,11 @@ const MAX_IDS = 10_000;
 
 async function requireAdmin(req: Request, res: Response): Promise<VerifiedAdmin | null> {
   if (req.method !== "GET" && !isSameOriginRequest(req)) {
-    res.status(403).json({ error: "A same-origin request is required." });
+    res.status(403).json({ error: WRONG_ORIGIN });
     return null;
   }
   const admin = await getVerifiedAdmin(req);
-  if (!admin) res.status(401).json({ error: "An active admin session is required." });
+  if (!admin) res.status(401).json({ error: ADMIN_SIGN_IN });
   return admin;
 }
 
@@ -120,8 +121,7 @@ function withWorkbook(handler: (admin: VerifiedAdmin, file: Buffer, req: Request
       if (err instanceof PlanChangedError) return void res.status(409).json({ error: "Records changed since you reviewed this file. Check the changes again before applying." });
       if ((err as { type?: string }).type === "entity.too.large") return void res.status(413).json({ error: "The file is larger than 10 MB." });
       if (pgErrorInfo(err)?.code === "23505") return void res.status(409).json({ error: "A phone number is being swapped between members. Update them in two separate files. Nothing was changed." });
-      req.log.error({ err }, "Bulk update failed");
-      res.status(500).json({ error: "The bulk update could not be completed. Nothing was changed." });
+      sendFailure(req, res, err, "The bulk update could not be completed, and nothing was changed.");
     });
   };
 }

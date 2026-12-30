@@ -20,6 +20,7 @@ import { BulkUpdateDialog } from "../components/members/BulkUpdateDialog";
 import { DeleteRecordsDialog } from "../components/members/DeleteRecordsDialog";
 import { MemberFormModal, type EditableMember } from "../components/members/MemberFormModal";
 import { addAll, allSelected, hiddenCount, keepExisting, toggleId, togglePage } from "../components/email/selection";
+import { showError, showLoadError } from "@/lib/errors";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -248,7 +249,7 @@ function MemFeePaymentModal({ member, onClose, onSaved }: {
           });
         }
       })
-      .catch(() => {})
+      .catch(err => showLoadError(err, "The payment already on file could not be loaded. Close this window and open it again before saving."))
       .finally(() => setLoading(false));
   }, [member.id]);
 
@@ -291,7 +292,7 @@ function MemFeePaymentModal({ member, onClose, onSaved }: {
       toast.success("Membership payment saved");
       onSaved();
     } catch (err) {
-      toast.error((err as Error).message ?? "Failed to save payment");
+      showError(err, "The membership payment could not be saved.");
     } finally {
       setSaving(false);
     }
@@ -422,7 +423,7 @@ function QuickRenewModal({ member, onClose, onSaved }: {
       toast.success("Membership renewed" + (skipPayment ? "" : " and payment recorded"));
       onSaved();
     } catch (err) {
-      toast.error((err as Error).message ?? "Renewal failed");
+      showError(err, "The membership could not be renewed.");
     } finally {
       setSaving(false);
     }
@@ -538,7 +539,7 @@ function ValidateMemberModal({ member, onClose, onSaved }: {
       toast.success(`${member.name ?? "Member"} verified successfully`);
       onSaved();
     } catch (err: unknown) {
-      toast.error((err as Error).message ?? "Validation failed");
+      showError(err, "The member could not be marked as verified.");
     } finally {
       setSaving(false);
     }
@@ -981,7 +982,7 @@ export default function Members() {
       .then((res) => {
         setRawMembers(res.data as Member[]);
       })
-      .catch((err) => toast.error((err as Error).message ?? "Failed to load members"))
+      .catch((err) => showError(err, "The members could not be loaded."))
       .finally(() => setLoading(false));
   }, []);
 
@@ -1085,8 +1086,8 @@ export default function Members() {
     try {
       const detail = await adminApi.members.getById(member.id);
       setDetailMember(detail as MemberDetail);
-    } catch {
-      toast.error("Failed to load member details");
+    } catch (err) {
+      showLoadError(err, "The member's details could not be loaded.");
     } finally {
       setDetailLoading(false);
     }

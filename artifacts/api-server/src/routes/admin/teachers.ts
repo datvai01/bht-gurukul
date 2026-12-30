@@ -16,6 +16,7 @@ import bcrypt from "bcryptjs";
 import { writeAudit } from "../../lib/audit";
 import { isValidMemberEmail } from "../../lib/member-phone";
 import { staffOf, type Staff } from "../../lib/staff-session";
+import { sendFailure, sendGone } from "../../lib/failure";
 
 function generatePin(): string {
   return String(randomInt(1000, 10000));
@@ -190,8 +191,7 @@ router.get("/", async (req, res) => {
     const canManage = await manageable(staff);
     return res.json(list.map(teacher => ({ ...teacher, canMessage: !!teacher.email?.trim(), canManage: canManage(teacher.id) })));
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch teachers");
-    return res.status(500).json({ error: "Failed to fetch teachers" });
+    return sendFailure(req, res, err, "The staff list could not be loaded.");
   }
 });
 
@@ -205,10 +205,20 @@ router.get("/assistants", async (req, res) => {
       .orderBy(teachersTable.name);
     res.json(rows);
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch assistants");
-    res.status(500).json({ error: "Failed to fetch assistants" });
+    sendFailure(req, res, err, "The list of assistants could not be loaded.");
   }
 });
+
+/** Says who already uses this email or phone. Both sign a person in, so neither can be shared. */
+async function staffConflict(email: string, cleanPhone: string, exceptId?: number): Promise<string | null> {
+  const others = (await db.select({ id: teachersTable.id, name: teachersTable.name, email: teachersTable.email, phone: teachersTable.phone })
+    .from(teachersTable)).filter(teacher => teacher.id !== exceptId);
+  const sameEmail = email && others.find(teacher => teacher.email.trim().toLowerCase() === email.trim().toLowerCase());
+  if (sameEmail) return `${sameEmail.name} already uses this email address. Each staff member needs their own, because the sign-in code is sent to it.`;
+  const samePhone = cleanPhone && others.find(teacher => digits(teacher.phone) === cleanPhone);
+  if (samePhone) return `${samePhone.name} already uses this phone number. Each staff member needs their own, because it is used to sign in.`;
+  return null;
+}
 
 // POST /api/admin/teachers
 // Body: { name, email, phone, category, assistantId?, linkedTeacherId?, curriculumYear? }
@@ -217,14 +227,16 @@ router.post("/", async (req, res) => {
   try {
     const { name, email, phone, category, assistantId, linkedTeacherId, curriculumYear } = req.body;
 
-    if (!name?.trim())  return res.status(400).json({ error: "Name is required." });
-    if (!email?.trim()) return res.status(400).json({ error: "Email is required." });
-    if (!phone?.trim()) return res.status(400).json({ error: "Phone number is required." });
+    if (!name?.trim())  return res.status(400).json({ error: "Enter a name." });
+    if (!email?.trim()) return res.status(400).json({ error: "Enter an email address. The sign-in code is sent to it." });
+    if (!phone?.trim()) return res.status(400).json({ error: "Enter a phone number. It is used to sign in." });
     if (!isValidMemberEmail(email)) return res.status(400).json({ error: invalidEmail });
 
     const cleanPhone    = phone.trim().replace(/\D/g, "");
     const isAssistant   = category === "Assistant";
     const parsedAssistantId = !isAssistant && assistantId ? parseInt(assistantId) : null;
+    const conflict = await staffConflict(email, cleanPhone);
+    if (conflict) return res.status(409).json({ error: conflict });
 
     const [teacher] = await db
       .insert(teachersTable)
@@ -273,8 +285,7 @@ router.post("/", async (req, res) => {
     });
     res.json(result);
   } catch (err) {
-    req.log.error({ err }, "Failed to create teacher");
-    res.status(500).json({ error: "Failed to create teacher" });
+    sendFailure(req, res, err, "The staff member could not be added.");
   }
 });
 
@@ -288,8 +299,7 @@ router.get("/:id/course-assignments", async (req, res) => {
       .where(eq(teacherAssignmentsTable.teacherId, id));
     res.json(rows.map((r) => r.courseId));
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch course assignments");
-    res.status(500).json({ error: "Failed to fetch course assignments" });
+    sendFailure(req, res, err, "The course assignments could not be loaded.");
   }
 });
 
@@ -332,8 +342,7 @@ router.put("/:id/course-assignments", async (req, res) => {
 
     res.json({ success: true });
   } catch (err) {
-    req.log.error({ err }, "Failed to update course assignments");
-    res.status(500).json({ error: "Failed to update course assignments" });
+    sendFailure(req, res, err, "The course assignments could not be saved.");
   }
 });
 
@@ -343,9 +352,9 @@ router.put("/:id", async (req, res) => {
     const id = parseInt(req.params.id);
     const { name, email, phone, category, assistantId, linkedTeacherId, curriculumYear } = req.body;
 
-    if (!name?.trim())  return res.status(400).json({ error: "Name is required." });
-    if (!email?.trim()) return res.status(400).json({ error: "Email is required." });
-    if (!phone?.trim()) return res.status(400).json({ error: "Phone number is required." });
+    if (!name?.trim())  return res.status(400).json({ error: "Enter a name." });
+    if (!email?.trim()) return res.status(400).json({ error: "Enter an email address. The sign-in code is sent to it." });
+    if (!phone?.trim()) return res.status(400).json({ error: "Enter a phone number. It is used to sign in." });
     if (!isValidMemberEmail(email)) return res.status(400).json({ error: invalidEmail });
 
     const cleanPhone    = phone.trim().replace(/\D/g, "");
@@ -354,7 +363,7 @@ router.put("/:id", async (req, res) => {
 
     // Get old phone so we can update the portal user record
     const [existing] = await db.select().from(teachersTable).where(eq(teachersTable.id, id));
-    if (!existing) return res.status(404).json({ error: "Staff member not found." });
+    if (!existing) return sendGone(res, "staff member");
     const oldCleanPhone = existing.phone?.replace(/\D/g, "") ?? null;
 
     const staff = staffOf(req)!;
@@ -368,6 +377,14 @@ router.put("/:id", async (req, res) => {
       const pairedId = isAssistant ? (linkedTeacherId ? parseInt(linkedTeacherId) : null)
         : parsedAssistantId !== existing.assistantId ? parsedAssistantId : null;
       if (pairedId !== null && !canManage(pairedId)) return res.status(403).json({ error: outsideCourse });
+    }
+
+    // Checked only when changed, so an older record that shares a phone can still be edited.
+    if (cleanPhone !== oldCleanPhone || email.trim().toLowerCase() !== existing.email.trim().toLowerCase()) {
+      const conflict = await staffConflict(
+        email.trim().toLowerCase() === existing.email.trim().toLowerCase() ? "" : email,
+        cleanPhone === oldCleanPhone ? "" : cleanPhone, id);
+      if (conflict) return res.status(409).json({ error: conflict });
     }
 
     await db
@@ -426,8 +443,7 @@ router.put("/:id", async (req, res) => {
     });
     res.json(updated);
   } catch (err) {
-    req.log.error({ err }, "Failed to update teacher");
-    res.status(500).json({ error: "Failed to update teacher" });
+    sendFailure(req, res, err, "The staff member could not be saved.");
   }
 });
 
@@ -437,11 +453,11 @@ router.post("/:id/reset-pin", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     const [teacher] = await db.select().from(teachersTable).where(eq(teachersTable.id, id));
-    if (!teacher) return res.status(404).json({ error: "Teacher not found." });
+    if (!teacher) return sendGone(res, "staff member");
     if (!(await manageable(staffOf(req)!))(id)) return res.status(403).json({ error: outsideCourse });
 
     const cleanPhone = (teacher.phone ?? "").replace(/\D/g, "");
-    if (!cleanPhone) return res.status(400).json({ error: "Teacher has no phone number on record." });
+    if (!cleanPhone) return res.status(400).json({ error: "This staff member has no phone number on file. Add one first, because it is used to sign in with the PIN." });
 
     const pin     = generatePin();
     const pinHash = await bcrypt.hash(pin, 10);
@@ -458,8 +474,7 @@ router.post("/:id/reset-pin", async (req, res) => {
     await writeAudit(req, { moduleName: "Staff Management", actionType: "Edit", entityName: teacher.name, entityId: id, newValue: { pinReset: true } });
     res.json({ pin });
   } catch (err) {
-    req.log.error({ err }, "Failed to reset PIN");
-    res.status(500).json({ error: "Failed to reset PIN." });
+    sendFailure(req, res, err, "The PIN could not be reset.");
   }
 });
 
@@ -476,7 +491,7 @@ router.delete("/:id", async (req, res) => {
       .limit(1);
     if (linkedCoordinator) {
       return res.status(409).json({
-        error: `This staff record is linked to coordinator account "${linkedCoordinator.name}". Remove the coordinator account first.`,
+        error: `This staff record belongs to the course coordinator ${linkedCoordinator.name}. Remove the coordinator in User Management first.`,
       });
     }
 
@@ -496,8 +511,7 @@ router.delete("/:id", async (req, res) => {
     });
     res.json({ success: true });
   } catch (err) {
-    req.log.error({ err }, "Failed to delete teacher");
-    res.status(500).json({ error: "Failed to delete teacher" });
+    sendFailure(req, res, err, "The staff member could not be deleted.");
   }
 });
 

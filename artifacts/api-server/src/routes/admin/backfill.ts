@@ -4,6 +4,7 @@ import { membersTable, studentsTable } from "@workspace/db/schema";
 import { isNull, inArray, sql } from "drizzle-orm";
 import { isValidMemberEmail, normalizeUsPhone } from "../../lib/member-phone";
 import { pgErrorInfo } from "../../lib/pg-error";
+import { sendFailure } from "../../lib/failure";
 
 const router: IRouter = Router();
 
@@ -164,8 +165,7 @@ router.post("/members", async (req, res) => {
       detail: report,
     });
   } catch (err) {
-    req.log.error({ err }, "Backfill members failed");
-    res.status(500).json({ error: "Backfill failed" });
+    sendFailure(req, res, err, "The students could not be linked to members.");
   }
 });
 

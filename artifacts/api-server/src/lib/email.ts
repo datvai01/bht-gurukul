@@ -88,6 +88,23 @@ function errorText(err: unknown): string {
   return (err instanceof Error ? err.message : String(err)).slice(0, 300) || "Send failed";
 }
 
+// First match wins, so the more specific patterns come first.
+const REASONS: readonly (readonly [RegExp, string])[] = [
+  [/not configured|no email provider|unknown email provider|incomplete|disabled in production/i, "Email sending has not been set up yet. The super admin can set it up under Settings, Email."],
+  [/invalid login|\b53[45]\b|username and password|authenticat|EAUTH/i, "The mail server did not accept the user name or password. Check them under Settings, Email."],
+  [/ENOTFOUND|EAI_AGAIN|getaddrinfo/i, "The mail server could not be found. Check the SMTP host under Settings, Email."],
+  [/wrong version number|ssl|tls|certificate/i, "A secure connection to the mail server could not be made. Port 465 normally needs the secure option on, and port 587 needs it off."],
+  [/ECONN|ETIMEDOUT|ESOCKET|timed? ?out|greeting/i, "The mail server did not answer. Check the SMTP host and port, or try again later."],
+  [/\b(421|45[0-2]|429)\b|rate limit|too many|quota|limit exceeded/i, "The email service is limiting how many emails can be sent. Try again later."],
+  [/\.invalid|\b(550|551|553)\b|no such user|user unknown|mailbox|does not exist|recipient/i, "This address does not exist or does not accept email. Check it for typing mistakes."],
+  [/interrupted/i, "Sending was interrupted, so it is not certain that this email arrived."],
+];
+
+/** Why an email failed, in plain words. The original text stays in the log and the database. */
+export function emailFailureReason(error: string | null | undefined): string {
+  return REASONS.find(([pattern]) => pattern.test(error ?? ""))?.[1] ?? "The email service did not accept this message. Please try again later.";
+}
+
 export async function sendEmail(message: OutgoingEmail): Promise<EmailResult> {
   // Settings → Email takes precedence over the environment.
   const configured = await activeSmtpConfig();

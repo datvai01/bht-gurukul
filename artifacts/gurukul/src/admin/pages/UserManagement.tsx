@@ -14,6 +14,7 @@ import { useAuth } from "../AuthContext";
 import { validatePersonName, validateUSPhone, formatUSPhone } from "@/lib/validators";
 import { getRoleLabel, getRoleBadgeColor, type UserRole } from "../rbac";
 import { usePortalSettings } from "@/admin/contexts/PortalSettingsContext";
+import { errorMessage, showError, showLoadError, showOptionalLoadError } from "@/lib/errors";
 
 type AdminUser = {
   id:                 number;
@@ -128,8 +129,8 @@ export default function UserManagement() {
     try {
       const data = await adminApi.adminUsers.list();
       setAdmins(data as AdminUser[]);
-    } catch {
-      toast.error("Failed to load admin users.");
+    } catch (err) {
+      showLoadError(err, "The users could not be loaded.");
     } finally {
       setLoading(false);
     }
@@ -144,7 +145,7 @@ export default function UserManagement() {
             .map((c) => ({ id: c.id, name: c.name, curriculumYear: c.curriculumYear }))
         )
       )
-      .catch(() => { /* silent — admin may not have course management */ });
+      .catch(err => showOptionalLoadError(err, "The list of courses could not be loaded."));
   }, []);
 
   useEffect(() => { load(); }, [load]);
@@ -242,7 +243,7 @@ export default function UserManagement() {
     const phoneErr = validateUSPhone(form.phone);
     if (phoneErr) { setFormError(phoneErr); return; }
     if (form.role === "course_coordinator" && !form.assignedCourseId) {
-      setFormError("Course Coordinators must be assigned to a specific course.");
+      setFormError("Choose the course this Course Coordinator looks after.");
       return;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(form.email.trim())) {
@@ -254,15 +255,16 @@ export default function UserManagement() {
     setSubmitting(true);
     try {
       if (editTarget) {
-        await adminApi.adminUsers.update(editTarget.id, {
+        const saved = await adminApi.adminUsers.update(editTarget.id, {
           name:             form.name.trim(),
           email:            form.email.trim(),
           phone:            cleanPhone,
           role:             form.role,
           assignedCourseId: form.role === "course_coordinator" ? form.assignedCourseId : null,
           curriculumYear:   form.role === "course_coordinator" ? form.curriculumYear : undefined,
-        });
+        }) as { warning?: string };
         toast.success(`${form.name} updated.`);
+        if (saved.warning) toast.warning(saved.warning, { duration: 12000 });
         await load();
       } else {
         const result = await adminApi.adminUsers.create({
@@ -283,7 +285,7 @@ export default function UserManagement() {
       }
       closeForm();
     } catch (err: unknown) {
-      setFormError(err instanceof Error ? err.message : "Failed to save.");
+      setFormError(errorMessage(err, "The user could not be saved."));
     } finally {
       setSubmitting(false);
     }
@@ -297,7 +299,7 @@ export default function UserManagement() {
       setShowPin(true);
       toast.success("PIN reset. Share the new PIN securely.");
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to reset PIN.");
+      showError(err, "The PIN could not be reset.");
     } finally {
       setResetting(null);
     }
@@ -306,11 +308,12 @@ export default function UserManagement() {
   async function handleToggleStatus(a: AdminUser) {
     const next = a.status === "active" ? "inactive" : "active";
     try {
-      await adminApi.adminUsers.setStatus(a.id, next);
+      const saved = await adminApi.adminUsers.setStatus(a.id, next) as { warning?: string };
       setAdmins((prev) => prev.map((u) => (u.id === a.id ? { ...u, status: next } : u)));
       toast.success(`${a.name} is now ${next}.`);
+      if (saved.warning) toast.warning(saved.warning, { duration: 12000 });
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to update status.");
+      showError(err, "The status could not be changed.");
     }
   }
 
@@ -322,7 +325,7 @@ export default function UserManagement() {
       setDeleteConfirm(null);
       toast.success(`${a.name} removed.`);
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to delete.");
+      showError(err, "The user could not be deleted.");
     } finally {
       setDeleting(null);
     }

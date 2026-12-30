@@ -7,6 +7,7 @@ import {
 } from "@workspace/db/schema";
 import { eq, desc, inArray, or, sql } from "drizzle-orm";
 import { verifiedMember } from "../lib/public-member-access";
+import { sendFailure } from "../lib/failure";
 
 const router: IRouter = Router();
 
@@ -128,8 +129,7 @@ router.get("/", async (req, res) => {
 
     return res.json(filtered.map(mapUpdate));
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch public weekly updates");
-    res.status(500).json({ error: "Failed to fetch weekly updates" });
+    sendFailure(req, res, err, "The class updates could not be loaded.");
   }
 });
 

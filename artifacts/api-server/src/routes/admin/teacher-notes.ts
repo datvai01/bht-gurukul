@@ -3,6 +3,7 @@ import { db } from "@workspace/db";
 import { teacherNotesTable } from "@workspace/db/schema";
 import { and, eq, desc, count } from "drizzle-orm";
 import { staffKey, staffOf } from "../../lib/staff-session";
+import { sendGone } from "../../lib/failure";
 
 const NOTE_LIMIT = 25;
 
@@ -17,7 +18,7 @@ function ownerKeyOf(req: Request): string | null {
 // GET /api/admin/teacher-notes  — all notes for the authenticated teacher
 router.get("/", async (req, res) => {
   const ownerKey = ownerKeyOf(req);
-  if (!ownerKey) return res.status(401).json({ error: "Not authenticated" });
+  if (!ownerKey) return res.status(401).json({ error: "Please sign in again to use your notes." });
 
   const notes = await db
     .select()
@@ -31,12 +32,12 @@ router.get("/", async (req, res) => {
 // POST /api/admin/teacher-notes  — create a note
 router.post("/", async (req, res) => {
   const ownerKey = ownerKeyOf(req);
-  if (!ownerKey) return res.status(401).json({ error: "Not authenticated" });
+  if (!ownerKey) return res.status(401).json({ error: "Please sign in again to use your notes." });
 
   const { content, date, color } = req.body as {
     content: string; date: string; color?: string;
   };
-  if (!content?.trim() || !date) return res.status(400).json({ error: "content and date are required" });
+  if (!content?.trim() || !date) return res.status(400).json({ error: "Write something in the note and choose a date." });
 
   const [{ total }] = await db
     .select({ total: count() })
@@ -58,7 +59,7 @@ router.post("/", async (req, res) => {
 // PUT /api/admin/teacher-notes/:id  — update content / color
 router.put("/:id", async (req, res) => {
   const ownerKey = ownerKeyOf(req);
-  if (!ownerKey) return res.status(401).json({ error: "Not authenticated" });
+  if (!ownerKey) return res.status(401).json({ error: "Please sign in again to use your notes." });
 
   const id = Number(req.params.id);
   const { content, color } = req.body as { content?: string; color?: string };
@@ -75,14 +76,14 @@ router.put("/:id", async (req, res) => {
     .where(and(eq(teacherNotesTable.id, id), eq(teacherNotesTable.ownerKey, ownerKey)))
     .returning();
 
-  if (!updated) return res.status(404).json({ error: "Note not found" });
+  if (!updated) return sendGone(res, "note");
   return res.json(updated);
 });
 
 // DELETE /api/admin/teacher-notes/:id
 router.delete("/:id", async (req, res) => {
   const ownerKey = ownerKeyOf(req);
-  if (!ownerKey) return res.status(401).json({ error: "Not authenticated" });
+  if (!ownerKey) return res.status(401).json({ error: "Please sign in again to use your notes." });
 
   const id = Number(req.params.id);
   await db

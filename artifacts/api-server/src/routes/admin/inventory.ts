@@ -3,8 +3,11 @@ import { db } from "@workspace/db";
 import { inventoryTable, coursesTable, courseLevelsTable } from "@workspace/db/schema";
 import { eq, asc } from "drizzle-orm";
 import { writeAudit } from "../../lib/audit";
+import { sendFailure, sendGone } from "../../lib/failure";
+import { missingValue } from "../../lib/required";
 
 const router: IRouter = Router();
+const REQUIRED = { name: "a name for the item", category: "a category" };
 
 type ItemRow = {
   id: number;
@@ -85,14 +88,15 @@ router.get("/", async (req, res) => {
       .orderBy(asc(inventoryTable.id));
     res.json(rows.map(mapItem));
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch inventory");
-    res.status(500).json({ error: "Failed to fetch inventory" });
+    sendFailure(req, res, err, "The inventory could not be loaded.");
   }
 });
 
 // POST /api/admin/inventory
 router.post("/", async (req, res) => {
   try {
+    const missing = missingValue(req.body, REQUIRED);
+    if (missing) return res.status(400).json({ error: missing });
     const { name, category, dateProcured, quantityProcured, currentStock, reorderLevel, vendor, remarks, curriculumYear, courseId, levelId } = req.body;
     const [item] = await db
       .insert(inventoryTable)
@@ -122,19 +126,21 @@ router.post("/", async (req, res) => {
     });
     res.json(enriched);
   } catch (err) {
-    req.log.error({ err }, "Failed to create inventory item");
-    res.status(500).json({ error: "Failed to create inventory item" });
+    sendFailure(req, res, err, "The inventory item could not be added.");
   }
 });
 
 // PUT /api/admin/inventory/:id
 router.put("/:id", async (req, res) => {
   try {
+    const missing = missingValue(req.body, REQUIRED, true);
+    if (missing) return res.status(400).json({ error: missing });
     const id = parseInt(req.params.id);
     const { name, category, dateProcured, quantityProcured, currentStock, reorderLevel, lastReplenishment, vendor, remarks, curriculumYear, courseId, levelId } = req.body;
 
     // Capture existing for diff
     const [before] = await db.select().from(inventoryTable).where(eq(inventoryTable.id, id));
+    if (!before) return sendGone(res, "inventory item");
 
     const [item] = await db
       .update(inventoryTable)
@@ -161,14 +167,13 @@ router.put("/:id", async (req, res) => {
       actionType:     "Edit",
       entityName:     item.name,
       entityId:       item.id,
-      previousValue:  before ? { name: before.name, category: before.category, currentStock: before.currentStock, reorderLevel: before.reorderLevel, vendor: before.vendor, remarks: before.remarks, courseId: before.courseId, levelId: before.levelId } : undefined,
+      previousValue:  { name: before.name, category: before.category, currentStock: before.currentStock, reorderLevel: before.reorderLevel, vendor: before.vendor, remarks: before.remarks, courseId: before.courseId, levelId: before.levelId },
       newValue:       { name: item.name, category: item.category, currentStock: item.currentStock, reorderLevel: item.reorderLevel, vendor: item.vendor, remarks: item.remarks, courseId: item.courseId, levelId: item.levelId },
       curriculumYear: item.curriculumYear ?? null,
     });
     res.json(enriched);
   } catch (err) {
-    req.log.error({ err }, "Failed to update inventory item");
-    res.status(500).json({ error: "Failed to update inventory item" });
+    sendFailure(req, res, err, "The inventory item could not be saved.");
   }
 });
 
@@ -176,22 +181,22 @@ router.put("/:id", async (req, res) => {
 router.patch("/:id/replenish", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    const { quantity } = req.body;
+    const quantity = Number(req.body?.quantity);
+    if (!Number.isInteger(quantity) || quantity < 1) return res.status(400).json({ error: "Enter how many items were added, as a whole number of 1 or more." });
     const [current] = await db.select().from(inventoryTable).where(eq(inventoryTable.id, id));
-    if (!current) return res.status(404).json({ error: "Not found" });
+    if (!current) return sendGone(res, "inventory item");
 
     const [item] = await db
       .update(inventoryTable)
       .set({
-        currentStock:      current.currentStock + parseInt(quantity),
+        currentStock:      current.currentStock + quantity,
         lastReplenishment: new Date().toISOString().split("T")[0],
       })
       .where(eq(inventoryTable.id, id))
       .returning();
     res.json(await enrichItem(item));
   } catch (err) {
-    req.log.error({ err }, "Failed to replenish inventory item");
-    res.status(500).json({ error: "Failed to replenish inventory item" });
+    sendFailure(req, res, err, "The stock could not be updated.");
   }
 });
 
@@ -213,8 +218,7 @@ router.delete("/:id", async (req, res) => {
     }
     res.json({ success: true });
   } catch (err) {
-    req.log.error({ err }, "Failed to delete inventory item");
-    res.status(500).json({ error: "Failed to delete inventory item" });
+    sendFailure(req, res, err, "The inventory item could not be deleted.");
   }
 });
 

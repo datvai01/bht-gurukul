@@ -12,6 +12,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { usePortalSettings } from "@/admin/contexts/PortalSettingsContext";
 import { useAuth } from "@/admin/AuthContext";
+import { errorMessage, showError, showLoadError } from "@/lib/errors";
 
 type Assignment = {
   sectionId:   number | null;
@@ -66,7 +67,7 @@ function buildCalEvents(teachers: Teacher[]): CalEvent[] {
 
 function printSchedule(teachers: Teacher[]) {
   const events = buildCalEvents(teachers);
-  if (events.length === 0) { alert("No scheduled assignments to print."); return; }
+  if (events.length === 0) { toast.error("There is nothing to print: no staff member is assigned to a class with a time."); return; }
 
   const fmt12 = (min: number) => {
     const h = Math.floor(min / 60), m = min % 60;
@@ -190,7 +191,7 @@ function printSchedule(teachers: Teacher[]) {
 </body></html>`;
 
   const w = window.open("", "_blank", "width=900,height=700");
-  if (!w) { alert("Please allow popups to use the print view."); return; }
+  if (!w) { toast.error("The browser blocked the print window. Allow pop-ups for this website and try again."); return; }
   w.document.write(html);
   w.document.close();
 }
@@ -414,7 +415,7 @@ export default function Teachers() {
   useEffect(() => {
     adminApi.teachers.list().then((data) => {
       setTeachers(data as Teacher[]);
-    }).finally(() => setLoading(false));
+    }).catch(err => showLoadError(err, "The staff list could not be loaded.")).finally(() => setLoading(false));
   }, []);
 
   useEffect(() => {
@@ -508,8 +509,8 @@ export default function Teachers() {
     const emailErr = validateEmail(form.email);
     if (emailErr) { setError(emailErr); return; }
     const phoneErr = validateUSPhone(form.phone);
-    if (phoneErr) { setError(`Phone: ${phoneErr} — This is used as the staff member's login identifier.`); return; }
-    if (!form.category)     { setError("Category is required."); return; }
+    if (phoneErr) { setError(`${phoneErr} The staff member signs in with this number.`); return; }
+    if (!form.category)     { setError("Choose a category."); return; }
 
     setSaving(true);
     try {
@@ -532,7 +533,7 @@ export default function Teachers() {
 
       setShowModal(false);
     } catch (e: unknown) {
-      setError(e instanceof Error ? e.message : "Save failed");
+      setError(errorMessage(e, "The staff member could not be saved."));
     } finally {
       setSaving(false);
     }
@@ -545,7 +546,7 @@ export default function Teachers() {
       setPinBanner({ name: teacher.name, pin: result.pin });
       setShowPin(false);
     } catch (e: unknown) {
-      alert(e instanceof Error ? e.message : "Failed to reset PIN");
+      showError(e, "The PIN could not be reset.");
     } finally {
       setResettingPin(null);
     }
@@ -558,8 +559,7 @@ export default function Teachers() {
       setDeleteConfirm(null);
     } catch (e: unknown) {
       setDeleteConfirm(null);
-      const msg = e instanceof Error ? e.message : "Failed to delete staff member.";
-      toast.error(msg);
+      showError(e, "The staff member could not be deleted.");
     }
   }
 

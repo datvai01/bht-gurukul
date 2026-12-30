@@ -1,6 +1,7 @@
 import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { contactsTable } from "@workspace/db/schema";
+import { failureBody } from "../lib/failure";
 
 const router: IRouter = Router();
 
@@ -11,10 +12,10 @@ router.post("/", async (req, res) => {
     };
 
     if (!name?.trim()) {
-      return res.status(400).json({ success: false, message: "Name is required." });
+      return res.status(400).json({ success: false, message: "Enter your name." });
     }
     if (!message?.trim()) {
-      return res.status(400).json({ success: false, message: "Message is required." });
+      return res.status(400).json({ success: false, message: "Write a message before sending." });
     }
 
     await db.insert(contactsTable).values({
@@ -30,8 +31,8 @@ router.post("/", async (req, res) => {
       message: "Thank you for reaching out! We will get back to you shortly.",
     });
   } catch (err) {
-    req.log.error({ err }, "Failed to submit contact form");
-    return res.status(500).json({ success: false, message: "Failed to submit form. Please try again." });
+    const { status, error } = failureBody(req, err, "Your message could not be sent.");
+    return res.status(status).json({ success: false, message: error });
   }
 });
 

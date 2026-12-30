@@ -10,7 +10,7 @@ import { db } from "@workspace/db";
 import { emailSettingsTable } from "@workspace/db/schema";
 import { getVerifiedAdmin, isSameOriginRequest, type VerifiedAdmin } from "../../lib/admin-session";
 import { writeAudit } from "../../lib/audit";
-import { describeEmailRoute, sendEmail, usesConsoleEmail } from "../../lib/email";
+import { describeEmailRoute, emailFailureReason, sendEmail, usesConsoleEmail } from "../../lib/email";
 import {
   EMAIL_SETTINGS_ID,
   encryptSmtpPassword,
@@ -20,17 +20,18 @@ import {
 } from "../../lib/email-settings";
 import { isValidMemberEmail } from "../../lib/member-phone";
 import { SUPER_ADMIN_CODE_EMAIL } from "../auth";
+import { ADMIN_SIGN_IN, WRONG_ORIGIN, sendFailure } from "../../lib/failure";
 
 const router: IRouter = Router();
 
 async function requireSuperAdmin(req: Request, res: Response): Promise<VerifiedAdmin | null> {
   if (req.method !== "GET" && !isSameOriginRequest(req)) {
-    res.status(403).json({ error: "A same-origin request is required." });
+    res.status(403).json({ error: WRONG_ORIGIN });
     return null;
   }
   const admin = await getVerifiedAdmin(req);
   if (!admin) {
-    res.status(401).json({ error: "An active admin session is required." });
+    res.status(401).json({ error: ADMIN_SIGN_IN });
     return null;
   }
   if (admin.role !== "super_admin") {
@@ -64,8 +65,7 @@ router.get("/", async (req, res) => {
     if (!await requireSuperAdmin(req, res)) return;
     res.json(await settingsResponse());
   } catch (err) {
-    req.log.error({ err }, "Failed to load email settings");
-    res.status(500).json({ error: "Could not load the email settings." });
+    sendFailure(req, res, err, "The email settings could not be loaded.");
   }
 });
 
@@ -106,7 +106,7 @@ router.put("/", async (req, res) => {
     };
     if (enabled) {
       const problem = settingsProblem({ ...values, id: EMAIL_SETTINGS_ID });
-      if (problem) return void res.status(400).json({ error: `Cannot turn on these settings: ${problem}` });
+      if (problem) return void res.status(400).json({ error: `These settings cannot be turned on yet. ${problem}` });
     }
     await db.insert(emailSettingsTable).values({ id: EMAIL_SETTINGS_ID, ...values })
       .onConflictDoUpdate({ target: emailSettingsTable.id, set: values });
@@ -126,8 +126,7 @@ router.put("/", async (req, res) => {
     });
     res.json(await settingsResponse());
   } catch (err) {
-    req.log.error({ err }, "Failed to save email settings");
-    res.status(500).json({ error: "Could not save the email settings." });
+    sendFailure(req, res, err, "The email settings could not be saved.");
   }
 });
 
@@ -149,11 +148,10 @@ router.post("/test", async (req, res) => {
       subject: "BHT Gurukul test email",
       text: `This is a test email from the BHT Gurukul portal, sent by ${admin.name}.\n\nIf you received it, email delivery is working.`,
     });
-    if (!result.ok) return void res.status(502).json({ ok: false, to, route, error: result.error });
+    if (!result.ok) return void res.status(502).json({ ok: false, to, route, error: `The test email was not sent. ${emailFailureReason(result.error)} (Mail server said: ${result.error})` });
     res.json({ ok: true, to, route });
   } catch (err) {
-    req.log.error({ err }, "Failed to send test email");
-    res.status(500).json({ error: "Could not send the test email." });
+    sendFailure(req, res, err, "The test email could not be sent.");
   }
 });
 

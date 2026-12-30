@@ -1,5 +1,5 @@
 // Temple memberships are calendar-year terms in the temple's Eastern time zone.
-// createdAt is the effective start: the renewal endpoint resets it to the renewal time.
+// createdAt is when the member joined; a renewal moves members.membership_year forward instead.
 const templeYearFormatter = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York",
   year: "numeric",

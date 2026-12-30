@@ -18,16 +18,17 @@ import { writeAudit } from "../../lib/audit";
 import { FIXED_FEE_KEY, REGISTRATION_TIER_KEY, loadFeeContext } from "../../lib/membership-fees";
 import { pgErrorInfo } from "../../lib/pg-error";
 import { configuredFee } from "../../lib/registration-balance";
+import { ADMIN_SIGN_IN, WRONG_ORIGIN, sendGone } from "../../lib/failure";
 
 const router: IRouter = Router();
 
 async function requireAdmin(req: Request, res: Response): Promise<boolean> {
   if (req.method !== "GET" && !isSameOriginRequest(req)) {
-    res.status(403).json({ error: "A same-origin request is required." });
+    res.status(403).json({ error: WRONG_ORIGIN });
     return false;
   }
   if (await getVerifiedAdmin(req)) return true;
-  res.status(401).json({ error: "An active admin session is required." });
+  res.status(401).json({ error: ADMIN_SIGN_IN });
   return false;
 }
 
@@ -68,8 +69,11 @@ function parseTier(body: Record<string, unknown>) {
 }
 
 // Operations managers read the types to fill in the member form; only admins change them.
+const duplicateName = (name: string) => `A membership type named "${name}" already exists. Choose another name, or change the existing one.`;
+const membersHave = (count: number) => count === 1 ? "1 member has" : `${count} members have`;
+
 router.get("/", async (req, res) => {
-  if (!await getVerifiedOfficeStaff(req)) return res.status(401).json({ error: "An active admin session is required." });
+  if (!await getVerifiedOfficeStaff(req)) return res.status(401).json({ error: ADMIN_SIGN_IN });
   return res.json(await feeSettings());
 });
 
@@ -79,7 +83,7 @@ router.post("/", async (req, res) => {
   if (!parsed.values) return void res.status(400).json({ error: parsed.error });
   const context = await loadFeeContext();
   if (context.tiers.some(tier => tier.name.toLowerCase() === parsed.values.name.toLowerCase())) {
-    return void res.status(409).json({ error: "A membership type with this name already exists." });
+    return void res.status(409).json({ error: duplicateName(parsed.values.name) });
   }
   const [created] = await db.insert(membershipTiersTable)
     .values({ ...parsed.values, sortOrder: Math.max(0, ...context.tiers.map(tier => tier.sortOrder)) + 1 }).returning();
@@ -124,19 +128,19 @@ router.put("/:id", async (req, res) => {
   if (!parsed.values) return void res.status(400).json({ error: parsed.error });
   const context = await loadFeeContext();
   const tier = context.tiers.find(candidate => candidate.id === Number(req.params.id));
-  if (!tier) return void res.status(404).json({ error: "Membership type not found." });
+  if (!tier) return void sendGone(res, "membership type");
   const { values } = parsed;
   if (context.registrationTier?.id === tier.id && (values.fee === null || !values.isActive || values.category !== "annual")) {
     return void res.status(409).json({ error: "New members register with this type. Choose another type for registration before removing its fee or turning it off." });
   }
   if (values.category !== tier.category) {
     const [{ members }] = await db.select({ members: count() }).from(membersTable).where(eq(membersTable.tierId, tier.id));
-    if (members) return void res.status(409).json({ error: `${members} member(s) have this type, so it cannot switch between Annual and Permanent. Add a new type instead.` });
+    if (members) return void res.status(409).json({ error: `${membersHave(members)} this type, so it cannot switch between Annual and Permanent. Add a new type instead.` });
   }
   try {
     await db.update(membershipTiersTable).set(values).where(eq(membershipTiersTable.id, tier.id));
   } catch (err) {
-    if (pgErrorInfo(err)?.code === "23505") return void res.status(409).json({ error: "A membership type with this name already exists." });
+    if (pgErrorInfo(err)?.code === "23505") return void res.status(409).json({ error: duplicateName(parsed.values.name) });
     throw err;
   }
   await writeAudit(req, {
@@ -151,10 +155,10 @@ router.delete("/:id", async (req, res) => {
   if (!await requireAdmin(req, res)) return;
   const context = await loadFeeContext();
   const tier = context.tiers.find(candidate => candidate.id === Number(req.params.id));
-  if (!tier) return void res.status(404).json({ error: "Membership type not found." });
+  if (!tier) return void sendGone(res, "membership type");
   if (context.registrationTier?.id === tier.id) return void res.status(409).json({ error: "New members register with this type. Choose another type for registration first." });
   const [{ members }] = await db.select({ members: count() }).from(membersTable).where(eq(membersTable.tierId, tier.id));
-  if (members) return void res.status(409).json({ error: `${members} member(s) have this type. Turn it off instead of deleting it.` });
+  if (members) return void res.status(409).json({ error: `${membersHave(members)} this type. Turn it off instead of deleting it.` });
   await db.delete(membershipTiersTable).where(eq(membershipTiersTable.id, tier.id));
   await writeAudit(req, { moduleName: "Settings Management", actionType: "Delete", entityName: `Membership type: ${tier.name}`, entityId: tier.id, previousValue: { fee: tier.fee, category: tier.category } });
   res.json(await feeSettings());

@@ -3,6 +3,7 @@ import { db } from "@workspace/db";
 import { adminMessageRecipientsTable, adminMessagesTable, studentsTable } from "@workspace/db/schema";
 import { desc, eq, inArray, or } from "drizzle-orm";
 import { verifiedMember } from "../lib/public-member-access";
+import { sendFailure } from "../lib/failure";
 
 const router: IRouter = Router();
 
@@ -45,7 +46,7 @@ router.get("/", async (req, res) => {
       }))
     );
   } catch (err) {
-    return res.status(500).json({ error: "Failed to fetch messages" });
+    return sendFailure(req, res, err, "The messages could not be loaded.");
   }
 });
 

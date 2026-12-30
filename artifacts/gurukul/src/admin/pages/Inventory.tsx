@@ -5,6 +5,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { usePortalSettings } from "@/admin/contexts/PortalSettingsContext";
+import { showError, showLoadError } from "@/lib/errors";
+import { toast } from "sonner";
 
 type InventoryItem = {
   id: number; name: string; category: string; dateProcured: string;
@@ -63,11 +65,11 @@ export default function Inventory() {
   const tableRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    adminApi.inventory.list().then((d) => setItems(d as InventoryItem[])).finally(() => setLoading(false));
+    adminApi.inventory.list().then((d) => setItems(d as InventoryItem[])).catch(err => showLoadError(err, "The inventory could not be loaded.")).finally(() => setLoading(false));
     adminApi.courses.list().then((d) => {
       const raw = d as { id: number; name: string; levels: { id: number; levelNumber: number; className: string }[] }[];
       setCourses(raw.map(c => ({ id: c.id, name: c.name, levels: c.levels ?? [] })));
-    }).catch(() => {});
+    }).catch(err => showLoadError(err, "The list of courses could not be loaded."));
   }, []);
 
   useEffect(() => {
@@ -183,7 +185,7 @@ export default function Inventory() {
   }
 
   async function handleSave() {
-    if (!form.name.trim()) return;
+    if (!form.name.trim()) { toast.error("Enter a name for this item."); return; }
     setSaving(true);
     try {
       if (editing) {
@@ -194,7 +196,7 @@ export default function Inventory() {
         setItems((prev) => [...prev, created as InventoryItem]);
       }
       setShowModal(false);
-    } catch { /* silent */ }
+    } catch (err) { showError(err, "The inventory item could not be saved."); }
     finally { setSaving(false); }
   }
 
@@ -203,7 +205,7 @@ export default function Inventory() {
       await adminApi.inventory.remove(id);
       setItems((prev) => prev.filter((i) => i.id !== id));
       setDeleteConfirm(null);
-    } catch { /* silent */ }
+    } catch (err) { showError(err, "The inventory item could not be deleted."); }
   }
 
   async function handleReplenish() {
@@ -213,7 +215,7 @@ export default function Inventory() {
       const updated = await adminApi.inventory.replenish(replenishItem.id, replenishQty);
       setItems((prev) => prev.map((i) => i.id === replenishItem.id ? updated as InventoryItem : i));
       setReplenishItem(null); setReplenishQty(10);
-    } catch { /* silent */ }
+    } catch (err) { showError(err, "The stock could not be updated."); }
     finally { setSaving(false); }
   }
 
@@ -562,7 +564,7 @@ export default function Inventory() {
             </div>
             <div className="p-6 border-t border-border flex justify-end gap-3">
               <Button variant="outline" onClick={() => setShowModal(false)} className="rounded-xl" disabled={saving}>Cancel</Button>
-              <Button onClick={handleSave} className="rounded-xl gap-2" disabled={!form.name.trim() || saving}>
+              <Button onClick={handleSave} className="rounded-xl gap-2" disabled={saving}>
                 {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 {editing ? "Save Changes" : "Add Item"}
               </Button>

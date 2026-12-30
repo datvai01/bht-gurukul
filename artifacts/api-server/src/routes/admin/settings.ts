@@ -6,6 +6,7 @@ import { writeAudit } from "../../lib/audit";
 import { getVerifiedAdmin, isSameOriginRequest } from "../../lib/admin-session";
 import { REGISTRATION_TIER_KEY } from "../../lib/membership-fees";
 import { checkPolicies, POLICIES_KEY } from "../../lib/policies";
+import { ADMIN_SIGN_IN, WRONG_ORIGIN, sendFailure } from "../../lib/failure";
 
 const router: IRouter = Router();
 
@@ -52,17 +53,16 @@ async function requireVerifiedAdmin(req: Request, res: Response): Promise<boolea
   try {
     if (await getVerifiedAdmin(req)) return true;
   } catch (err) {
-    req.log.error({ err }, "Failed to verify admin session");
-    res.status(500).json({ error: "Could not verify admin session." });
+    sendFailure(req, res, err, "We could not check your sign-in.");
     return false;
   }
-  res.status(401).json({ error: "An active admin session is required." });
+  res.status(401).json({ error: ADMIN_SIGN_IN });
   return false;
 }
 
 function requireSameOrigin(req: Request, res: Response): boolean {
   if (isSameOriginRequest(req)) return true;
-  res.status(403).json({ error: "A same-origin request is required." });
+  res.status(403).json({ error: WRONG_ORIGIN });
   return false;
 }
 
@@ -113,7 +113,7 @@ router.put("/", async (req, res) => {
   } else if (key && value !== undefined) {
     updates[key] = value;
   } else {
-    res.status(400).json({ error: "Provide { key, value } or { settings: {...} }" });
+    res.status(400).json({ error: "Nothing was changed. Edit at least one setting before saving." });
     return;
   }
 
@@ -123,7 +123,7 @@ router.put("/", async (req, res) => {
       return;
     }
     if (typeof v !== "string") {
-      res.status(400).json({ error: `Setting "${k}" must be a string.` });
+      res.status(400).json({ error: `The value for "${AUDITED_SETTING_LABELS[k] ?? k.replace(/_/g, " ")}" is not valid. Check it and try again.` });
       return;
     }
     const policiesError = k === POLICIES_KEY ? checkPolicies(v) : null;
@@ -132,7 +132,7 @@ router.put("/", async (req, res) => {
       return;
     }
     if (k.endsWith("_configured") && SECRET_KEYS.has(k.slice(0, -"_configured".length))) {
-      res.status(400).json({ error: `"${k}" is read-only.` });
+      res.status(400).json({ error: `"${k.replace(/_/g, " ")}" is read-only and cannot be changed here.` });
       return;
     }
     // A blank secret means "keep the existing value" — the client never sees
@@ -172,7 +172,7 @@ router.post("/add-year", async (req, res) => {
   if (!await requireVerifiedAdmin(req, res)) return;
   const { kind, year } = req.body as { kind?: string; year?: string };
   if (!kind || !year || (kind !== "active" && kind !== "registration")) {
-    res.status(400).json({ error: "Provide { kind: 'active'|'registration', year: 'YYYY-YYYY' }" });
+    res.status(400).json({ error: "Choose the school year to add, for example 2028-2029." });
     return;
   }
 

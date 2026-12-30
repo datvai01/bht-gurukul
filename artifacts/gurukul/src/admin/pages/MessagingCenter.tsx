@@ -14,6 +14,8 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { errorMessage, RequestError, showError, showLoadError, showOptionalLoadError } from "@/lib/errors";
+import { toast } from "sonner";
 
 // ─── Types — Messaging ────────────────────────────────────────────────────────
 
@@ -188,25 +190,27 @@ export default function MessagingCenter() {
     setTimeout(() => setTestToast(null), 3500);
   };
 
-  // ── Load on mount ──
+  // ── Load on mount ── (each role sees part of this page, so parts it may not load are skipped quietly)
+  const failed = (what: string) => (err: unknown) => showOptionalLoadError(err, `${what} could not be loaded.`);
   useEffect(() => {
-    adminApi.messaging.employers().then(list => setEmployers(list as string[])).catch(() => {});
-    adminApi.messaging.dailyStats().then(d => setDailyStats(d)).catch(() => {});
+    adminApi.messaging.employers().then(list => setEmployers(list as string[])).catch(failed("The employer list"));
+    adminApi.messaging.dailyStats().then(d => setDailyStats(d)).catch(failed("The number of messages sent today"));
     adminApi.teachers.list().then(d => {
       const list = (d as TeacherBasic[]).filter(t => t.canMessage);
       setTeacherList(list);
       setSelectedTeacherIds(new Set(list.map(t => t.id)));
-    }).catch(() => {});
+    }).catch(failed("The staff list"));
     if (composeOnly) return;
-    adminApi.messaging.inbox().then(d => setInboxMessages(d as InboxMessage[])).catch(() => {});
+    adminApi.messaging.inbox().then(d => setInboxMessages(d as InboxMessage[])).catch(failed("The inbox"));
     // Announcements
     adminApi.announcements.list()
       .then(d => setAnnItems(d as Announcement[]))
+      .catch(failed("The announcements"))
       .finally(() => setAnnLoading(false));
     // Testimonials
     adminApi.testimonials.list()
       .then(d => setTestItems(d as Testimonial[]))
-      .catch(() => setTestError("Failed to load testimonials."))
+      .catch(err => setTestError(errorMessage(err, "The testimonials could not be loaded.")))
       .finally(() => setTestLoading(false));
   }, []);
 
@@ -223,8 +227,9 @@ export default function MessagingCenter() {
       const list = data as Recipient[];
       setRecipients(list);
       setSelectedEmails(new Set(list.map(r => r.email || r.phone)));
-    } catch {
+    } catch (err) {
       setRecipients([]);
+      showLoadError(err, "The list of parents could not be loaded.");
     } finally {
       setRecipientsLoading(false);
     }
@@ -246,8 +251,8 @@ export default function MessagingCenter() {
   function deselectAllTeachers() { setSelectedTeacherIds(new Set()); }
 
   async function handleSend() {
-    if (!subject.trim()) { alert("Please enter a subject."); return; }
-    if (!body.trim())    { alert("Please write a message body."); return; }
+    if (!subject.trim()) { toast.error("Enter a subject."); return; }
+    if (!body.trim())    { toast.error("Write a message."); return; }
 
     const parentR = sendTo !== "teachers"
       ? recipients.filter(r => selectedEmails.has(recipientKey(r)))
@@ -259,7 +264,7 @@ export default function MessagingCenter() {
       : [];
 
     const total = parentR.length + teacherIds.length;
-    if (!total) { alert("No recipients selected."); return; }
+    if (!total) { toast.error("Select at least one person to send the message to."); return; }
 
     // Broadcast security: > 10 parents requires secondary admin credentials (entered inline)
     const requiresSecondary = parentR.length > 10;
@@ -284,12 +289,12 @@ export default function MessagingCenter() {
       if (result.success) {
         setSubject(""); setBody("");
         setBroadcastCredential(""); setBroadcastSecret(""); setBroadcastAuthError("");
-        adminApi.messaging.dailyStats().then(d => setDailyStats(d)).catch(() => {});
+        adminApi.messaging.dailyStats().then(d => setDailyStats(d)).catch(failed("The number of messages sent today"));
       }
     } catch (err: unknown) {
-      const msg = err instanceof Error ? err.message : "Send failed.";
+      const msg = errorMessage(err, "The message could not be sent.");
       // Show verification errors inside the broadcast auth section; others in sendResult
-      if (requiresSecondary && msg.toLowerCase().includes("verification")) {
+      if (err instanceof RequestError && err.code === "second-approval") {
         setBroadcastAuthError(msg);
       } else {
         setSendResult({ success: false, sent: 0, failed: total, message: msg, smtpConfigured: false });
@@ -302,27 +307,29 @@ export default function MessagingCenter() {
   async function loadLogs() {
     setLogsLoading(true);
     try { const d = await adminApi.messaging.messages(); setLogs(d as AdminMessage[]); }
-    catch { setLogs([]); }
+    catch (err) { setLogs([]); showLoadError(err, "The message history could not be loaded."); }
     finally { setLogsLoading(false); }
   }
 
   async function loadInbox() {
     setInboxLoading(true);
     try { const d = await adminApi.messaging.inbox(); setInboxMessages(d as InboxMessage[]); }
-    catch { setInboxMessages([]); }
+    catch (err) { setInboxMessages([]); showLoadError(err, "The inbox could not be loaded."); }
     finally { setInboxLoading(false); }
   }
 
   async function markAsRead(id: number) {
-    await adminApi.messaging.markRead(id);
-    setInboxMessages(prev => prev.map(m => m.id === id ? { ...m, isRead: true } : m));
+    try {
+      await adminApi.messaging.markRead(id);
+      setInboxMessages(prev => prev.map(m => m.id === id ? { ...m, isRead: true } : m));
+    } catch (err) { showError(err, "The message could not be marked as read."); }
   }
 
   async function deleteMessage(id: number) {
     try {
       await adminApi.messaging.deleteMessage(id);
       setInboxMessages(prev => prev.filter(m => m.id !== id));
-    } catch { alert("Failed to delete message."); }
+    } catch (err) { showError(err, "The message could not be deleted."); }
   }
 
   async function handleDeleteLog(id: number) {
@@ -330,8 +337,8 @@ export default function MessagingCenter() {
       await adminApi.messaging.deleteLog(id);
       setLogs(prev => prev.filter(l => l.id !== id));
       setDeletingLogId(null);
-      adminApi.messaging.dailyStats().then(d => setDailyStats(d)).catch(() => {});
-    } catch { alert("Failed to delete sent message."); }
+      adminApi.messaging.dailyStats().then(d => setDailyStats(d)).catch(failed("The number of messages sent today"));
+    } catch (err) { showError(err, "The sent message could not be deleted."); }
   }
 
   useEffect(() => {
@@ -361,7 +368,9 @@ export default function MessagingCenter() {
     setAnnModal(true);
   }
   async function annHandleSave() {
-    if (!annForm.title.trim() || !annForm.content.trim() || !annForm.publishDate || !annForm.expiryDate) return;
+    const missing = !annForm.title.trim() ? "a title" : !annForm.content.trim() ? "the announcement text"
+      : !annForm.publishDate ? "the publish date" : !annForm.expiryDate ? "the expiry date" : "";
+    if (missing) { toast.error(`Enter ${missing}.`); return; }
     setAnnSaving(true);
     try {
       if (annEditing) {
@@ -372,19 +381,19 @@ export default function MessagingCenter() {
         setAnnItems(prev => [c as Announcement, ...prev]);
       }
       setAnnModal(false);
-    } catch { /* silent */ }
+    } catch (err) { showError(err, "The announcement could not be saved."); }
     finally { setAnnSaving(false); }
   }
   async function annHandleDelete(id: number) {
     try { await adminApi.announcements.remove(id); setAnnItems(prev => prev.filter(a => a.id !== id)); }
-    catch { /* silent */ }
+    catch (err) { showError(err, "The announcement could not be deleted."); }
     finally { setAnnDeleteId(null); }
   }
   async function annToggleActive(id: number) {
     try {
       const u = await adminApi.announcements.toggle(id);
       setAnnItems(prev => prev.map(a => a.id === id ? u as Announcement : a));
-    } catch { /* silent */ }
+    } catch (err) { showError(err, "The announcement could not be switched on or off."); }
   }
 
   // ── Testimonials handlers ──
@@ -406,9 +415,9 @@ export default function MessagingCenter() {
   function testCloseModal() { setTestModal(false); setTestFormErr(""); }
 
   async function testHandleSave() {
-    if (!testForm.name.trim())   return setTestFormErr("Name is required.");
-    if (!testForm.detail.trim()) return setTestFormErr("Tagline/detail is required.");
-    if (!testForm.quote.trim())  return setTestFormErr("Quote is required.");
+    if (!testForm.name.trim())   return setTestFormErr("Enter the person's name.");
+    if (!testForm.detail.trim()) return setTestFormErr("Enter who the person is, for example: Parent of a Level 2 student.");
+    if (!testForm.quote.trim())  return setTestFormErr("Enter the testimonial.");
     setTestFormErr("");
     setTestSaving(true);
     try {
@@ -423,7 +432,7 @@ export default function MessagingCenter() {
       }
       testCloseModal();
     } catch (err: unknown) {
-      setTestFormErr((err as Error).message || "Save failed.");
+      setTestFormErr(errorMessage(err, "The testimonial could not be saved."));
     } finally {
       setTestSaving(false);
     }
@@ -435,8 +444,8 @@ export default function MessagingCenter() {
       await adminApi.testimonials.remove(id);
       setTestItems(prev => prev.filter(t => t.id !== id));
       showTestToast("success", "Testimonial deleted.");
-    } catch {
-      showTestToast("error", "Delete failed.");
+    } catch (err) {
+      showTestToast("error", errorMessage(err, "The testimonial could not be deleted."));
     } finally {
       setTestSaving(false);
       setTestDeleteId(null);
@@ -1246,7 +1255,7 @@ export default function MessagingCenter() {
               <Button
                 onClick={annHandleSave}
                 className="rounded-xl gap-2"
-                disabled={!annForm.title.trim() || !annForm.content.trim() || !annForm.publishDate || !annForm.expiryDate || annSaving}
+                disabled={annSaving}
               >
                 {annSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 {annEditing ? "Save Changes" : "Add Announcement"}

@@ -7,6 +7,7 @@ import {
 import { adminApi } from "@/lib/adminApi";
 import { useAuth } from "../AuthContext";
 import { toast } from "sonner";
+import { showError, showLoadError, showOptionalLoadError } from "@/lib/errors";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -92,7 +93,7 @@ function NoticeBoard() {
         const dates = Array.from(new Set(all.map(n => n.date))).sort((a, b) => b.localeCompare(a));
         if (dates.length > 0) setExpanded({ [dates[0]]: true });
       })
-      .catch(() => toast.error("Failed to load notices"))
+      .catch(err => showLoadError(err, "The notices could not be loaded."))
       .finally(() => setLoading(false));
   }, []);
 
@@ -237,8 +238,8 @@ function CalendarPanel() {
     try {
       const data = await adminApi.events.list();
       setEvents(data as GEvent[]);
-    } catch {
-      toast.error("Failed to load calendar events");
+    } catch (err) {
+      showLoadError(err, "The calendar events could not be loaded.");
     } finally {
       setLoading(false);
     }
@@ -377,8 +378,9 @@ export default function WeeklyUpdates() {
     try {
       const data = await adminApi.messaging.teacherInbox();
       setAdminMsgs(data as AdminMsg[]);
-    } catch {
+    } catch (err) {
       setAdminMsgs([]);
+      showLoadError(err, "Your messages could not be loaded.");
     } finally {
       setAdminMsgsLoading(false);
     }
@@ -428,7 +430,7 @@ export default function WeeklyUpdates() {
       const [rows, levels, msgs] = await Promise.all([
         adminApi.weeklyUpdates.list() as Promise<Update[]>,
         adminApi.courses.levels() as Promise<RawLevel[]>,
-        adminApi.messaging.teacherInbox().catch(() => [] as AdminMsg[]),
+        adminApi.messaging.teacherInbox().catch(err => { showOptionalLoadError(err, "Your messages could not be loaded."); return [] as AdminMsg[]; }),
       ]);
       setUpdates(rows);
       setAllLevels(levels);
@@ -445,8 +447,8 @@ export default function WeeklyUpdates() {
           // sections will load via useEffect below
         }
       }
-    } catch {
-      toast.error("Failed to load updates");
+    } catch (err) {
+      showLoadError(err, "The class updates could not be loaded.");
     } finally {
       setLoading(false);
     }
@@ -466,7 +468,7 @@ export default function WeeklyUpdates() {
         setDynamicSections(s);
         if (s.length === 1) { setSectionId(s[0].id); setSectionName(s[0].sectionName); }
       })
-      .catch(() => setDynamicSections([]))
+      .catch(err => showLoadError(err, "The sections of this class could not be loaded."))
       .finally(() => setLoadingSections(false));
   }, [levelId]);
 
@@ -491,7 +493,7 @@ export default function WeeklyUpdates() {
       setMessage(""); setDate(todayStr());
       await load();
     } catch (e: unknown) {
-      toast.error(e instanceof Error ? e.message : "Failed to post");
+      showError(e, "The update could not be posted.");
     } finally {
       setPosting(false);
     }
@@ -503,7 +505,7 @@ export default function WeeklyUpdates() {
       await adminApi.weeklyUpdates.remove(id);
       toast.success("Deleted");
       await load();
-    } catch { toast.error("Failed to delete"); }
+    } catch (err) { showError(err, "The update could not be deleted."); }
   }
 
   function startEdit(u: Update) { setEditingId(u.id); setEditText(u.content); }
@@ -526,7 +528,7 @@ export default function WeeklyUpdates() {
       toast.success("Update saved");
       setEditingId(null);
       await load();
-    } catch { toast.error("Failed to save"); }
+    } catch (err) { showError(err, "The update could not be saved."); }
     finally { setEditSaving(false); }
   }
 

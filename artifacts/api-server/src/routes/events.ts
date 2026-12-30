@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { eventsTable } from "@workspace/db/schema";
 import { asc } from "drizzle-orm";
+import { sendFailure } from "../lib/failure";
 
 const router: IRouter = Router();
 
@@ -23,8 +24,7 @@ router.get("/", async (req, res) => {
       }))
     );
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch events");
-    res.status(500).json({ error: "Failed to fetch events" });
+    sendFailure(req, res, err, "The calendar events could not be loaded.");
   }
 });
 

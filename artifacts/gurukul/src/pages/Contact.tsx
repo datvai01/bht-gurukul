@@ -3,20 +3,20 @@ import { PageHeader } from "@/components/layout/PageHeader";
 import { MapPin, Phone, Mail, Send, CheckCircle2, Loader2, ShieldCheck, RefreshCw } from "lucide-react";
 import { useSiteContent } from "@/hooks/useSiteContent";
 import { validatePersonName, validateEmail, validateUSPhone, validateRequired, formatUSPhone } from "@/lib/validators";
+import { apiFetch, errorMessage, failureFrom } from "@/lib/errors";
 
 const BASE = import.meta.env.BASE_URL.replace(/\/$/, "");
 
 async function submitContactForm(data: {
   name: string; email: string; phone: string; message: string;
 }) {
-  const res = await fetch(`${BASE}/api/contact`, {
+  const res = await apiFetch(`${BASE}/api/contact`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(data),
   });
-  const json = await res.json();
-  if (!res.ok) throw new Error(json.message ?? "Failed to send message");
-  return json;
+  if (!res.ok) throw await failureFrom(res);
+  return res.json();
 }
 
 // ─── CAPTCHA ────────────────────────────────────────────────────────────────
@@ -143,7 +143,7 @@ export default function Contact() {
       setSent(true);
       setName(""); setEmail(""); setPhone(""); setMessage(""); setCaptchaOk(false);
     } catch (err) {
-      setErrors({ submit: err instanceof Error ? err.message : "Something went wrong. Please try again." });
+      setErrors({ submit: errorMessage(err, "Your message could not be sent.") });
     } finally {
       setSending(false);
     }

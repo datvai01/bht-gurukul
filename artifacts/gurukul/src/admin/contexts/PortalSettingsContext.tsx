@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, useState, useCallback } from "react";
+import { apiFetch, failureFrom, showLoadError } from "@/lib/errors";
 
 const START_YEAR = 2024;
 const NUM_YEARS  = 50;
@@ -69,8 +70,8 @@ export function PortalSettingsProvider({ children }: { children: React.ReactNode
   const [loading,         setLoading]         = useState(true);
 
   useEffect(() => {
-    fetch(`${import.meta.env.BASE_URL}api/settings`)
-      .then(r => r.json())
+    apiFetch(`${import.meta.env.BASE_URL}api/settings`)
+      .then(async r => { if (!r.ok) throw await failureFrom(r); return r.json(); })
       .then((data: Record<string, string>) => {
         if (data.active_curriculum_year)        setActiveYear(data.active_curriculum_year);
         if (data.stripe_course_fee)             setCourseFee(parseFloat(data.stripe_course_fee));
@@ -81,7 +82,7 @@ export function PortalSettingsProvider({ children }: { children: React.ReactNode
           if (parsed.length) setActiveYearsLong(parsed);
         }
       })
-      .catch(() => {})
+      .catch(err => showLoadError(err, "The school year and fees could not be loaded, so this page may show the wrong year."))
       .finally(() => setLoading(false));
   }, []);
 

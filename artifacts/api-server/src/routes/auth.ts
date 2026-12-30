@@ -15,6 +15,7 @@ import {
 } from "../lib/login-challenge";
 import { isValidMemberEmail } from "../lib/member-phone";
 import { clearPublicMemberAccessCookie } from "../lib/public-member-access";
+import { WRONG_ORIGIN, sendFailure } from "../lib/failure";
 
 const router: IRouter = Router();
 
@@ -93,7 +94,7 @@ router.post("/admin-login", async (req, res) => {
   try {
     const { credential, secret } = req.body as { credential?: string; secret?: string };
     if (!credential || !secret) {
-      return res.status(400).json({ error: "Credential and secret are required." });
+      return res.status(400).json({ error: "Enter your phone number or email, and your PIN or password." });
     }
 
     let admin: AdminRow | undefined;
@@ -101,31 +102,31 @@ router.post("/admin-login", async (req, res) => {
       // Super admin: email + password
       [admin] = await db.select().from(adminUsersTable)
         .where(eq(adminUsersTable.role, "super_admin")).limit(1);
-      if (!admin) return res.status(401).json({ error: "Invalid credentials." });
-      if (admin.status !== "active") return res.status(403).json({ error: "Account is inactive." });
+      if (!admin) return res.status(401).json({ error: "The sign-in details are not correct. Check them and try again." });
+      if (admin.status !== "active") return res.status(403).json({ error: "This account is turned off. Ask the administrator to turn it on." });
       const wait = startAttempt(adminAttemptKey("super"));
       if (wait) return res.status(429).json({ error: throttleMessage(wait) });
       if (!(await bcrypt.compare(secret, admin.pinHash))) {
-        return res.status(401).json({ error: "Invalid email or password." });
+        return res.status(401).json({ error: "The email or password is not correct." });
       }
       clearAttempts(adminAttemptKey("super"));
     } else {
       // Regular admin: phone + 4-digit PIN
       const cleanPhone = credential.replace(/\D/g, "");
       if (cleanPhone.length !== 10) {
-        return res.status(400).json({ error: "Credential must be the super admin email or a 10-digit phone number." });
+        return res.status(400).json({ error: "Enter your 10-digit phone number. Only the super admin signs in with an email address." });
       }
       if (!/^\d{4}$/.test(secret)) {
-        return res.status(400).json({ error: "PIN must be exactly 4 digits." });
+        return res.status(400).json({ error: "Enter your 4-digit PIN." });
       }
       [admin] = await db.select().from(adminUsersTable)
         .where(eq(adminUsersTable.phone, cleanPhone)).limit(1);
-      if (!admin) return res.status(401).json({ error: "Invalid phone number or PIN." });
-      if (admin.status !== "active") return res.status(403).json({ error: "Account is inactive. Contact the super admin." });
+      if (!admin) return res.status(401).json({ error: "The phone number or PIN is not correct." });
+      if (admin.status !== "active") return res.status(403).json({ error: "This account is turned off. Ask the super admin to turn it on." });
       const wait = startAttempt(adminAttemptKey(cleanPhone));
       if (wait) return res.status(429).json({ error: throttleMessage(wait) });
       if (!(await bcrypt.compare(secret, admin.pinHash))) {
-        return res.status(401).json({ error: "Invalid phone number or PIN." });
+        return res.status(401).json({ error: "The phone number or PIN is not correct." });
       }
       clearAttempts(adminAttemptKey(cleanPhone));
     }
@@ -140,8 +141,7 @@ router.post("/admin-login", async (req, res) => {
     if (!started.ok) return res.status(started.status).json({ error: started.error });
     return res.json({ verificationRequired: true, maskedEmail: maskEmail(email), expiresInSeconds: LOGIN_CODE_TTL_SECONDS });
   } catch (err) {
-    console.error("[admin-login]", err);
-    return res.status(500).json({ error: "Internal server error." });
+    return sendFailure(req, res, err, "You could not be signed in.");
   }
 });
 
@@ -157,14 +157,13 @@ router.post("/admin-login/verify", async (req, res) => {
     const [admin] = await db.select().from(adminUsersTable)
       .where(eq(adminUsersTable.id, verified.accountId)).limit(1);
     if (!admin || admin.status !== "active") {
-      return res.status(403).json({ error: "Account is inactive. Contact the super admin." });
+      return res.status(403).json({ error: "This account is turned off. Ask the super admin to turn it on." });
     }
     await db.update(adminUsersTable).set({ lastLoginAt: new Date() }).where(eq(adminUsersTable.id, admin.id));
     const sessionExpiresAt = setAdminSessionCookie(res, admin.id);
     return res.json(adminSessionBody(admin, sessionExpiresAt));
   } catch (err) {
-    console.error("[admin-login/verify]", err);
-    return res.status(500).json({ error: "Internal server error." });
+    return sendFailure(req, res, err, "Your sign-in code could not be checked.");
   }
 });
 
@@ -193,14 +192,14 @@ router.post("/pin-login", async (req, res) => {
   try {
     const { phone, pin } = req.body as { phone?: string; pin?: string };
     if (!phone || !pin) {
-      return res.status(400).json({ error: "Phone and PIN are required." });
+      return res.status(400).json({ error: "Enter your phone number and PIN." });
     }
     const clean = phone.replace(/\D/g, "");
     if (clean.length !== 10) {
-      return res.status(400).json({ error: "Phone must be 10 digits." });
+      return res.status(400).json({ error: "Enter a 10-digit phone number." });
     }
     if (!/^\d{4}$/.test(pin)) {
-      return res.status(400).json({ error: "PIN must be 4 digits." });
+      return res.status(400).json({ error: "Enter your 4-digit PIN." });
     }
 
     const [user] = await db
@@ -210,10 +209,10 @@ router.post("/pin-login", async (req, res) => {
       .limit(1);
 
     if (!user) {
-      return res.status(401).json({ error: "Invalid phone number or PIN." });
+      return res.status(401).json({ error: "The phone number or PIN is not correct." });
     }
     if (user.status === "inactive") {
-      return res.status(403).json({ error: "Account is inactive. Contact your administrator." });
+      return res.status(403).json({ error: "This account is turned off. Ask the administrator to turn it on." });
     }
 
     // Count the attempt before checking the PIN, in one statement, so parallel guesses cannot get
@@ -230,16 +229,16 @@ router.post("/pin-login", async (req, res) => {
       or(isNull(portalUsersTable.lockedUntil), lte(portalUsersTable.lockedUntil, now)),
     )).returning({ count: portalUsersTable.loginAttempts });
     if (!attempt) {
-      return res.status(429).json({ error: `Account locked after too many failed attempts. Try again in ${LOCK_MINUTES} minutes.` });
+      return res.status(429).json({ error: `This account is locked because of too many wrong attempts. Try again in ${LOCK_MINUTES} minutes.` });
     }
 
     if (!await bcrypt.compare(pin, user.pinHash)) {
       const remaining = MAX_ATTEMPTS - attempt.count;
       if (remaining <= 0) {
-        return res.status(429).json({ error: `Too many failed attempts. Account locked for ${LOCK_MINUTES} minutes.` });
+        return res.status(429).json({ error: `Too many wrong attempts. This account is now locked for ${LOCK_MINUTES} minutes.` });
       }
       return res.status(401).json({
-        error: `Invalid phone number or PIN. ${remaining} attempt${remaining === 1 ? "" : "s"} remaining.`,
+        error: `The phone number or PIN is not correct. You have ${remaining} more attempt${remaining === 1 ? "" : "s"} before the account is locked for ${LOCK_MINUTES} minutes.`,
       });
     }
 
@@ -257,8 +256,7 @@ router.post("/pin-login", async (req, res) => {
     if (!started.ok) return res.status(started.status).json({ error: started.error });
     return res.json({ verificationRequired: true, maskedEmail: maskEmail(email), expiresInSeconds: LOGIN_CODE_TTL_SECONDS });
   } catch (err) {
-    console.error("[pin-login]", err);
-    return res.status(500).json({ error: "Internal server error." });
+    return sendFailure(req, res, err, "You could not be signed in.");
   }
 });
 
@@ -274,7 +272,7 @@ router.post("/pin-login/verify", async (req, res) => {
     const [user] = await db.select().from(portalUsersTable)
       .where(eq(portalUsersTable.id, verified.accountId)).limit(1);
     if (!user || user.status !== "active") {
-      return res.status(403).json({ error: "Account is inactive. Contact your administrator." });
+      return res.status(403).json({ error: "This account is turned off. Ask the administrator to turn it on." });
     }
     await db.update(portalUsersTable).set({ lastLoginAt: new Date() }).where(eq(portalUsersTable.id, user.id));
     const teacher = await teacherByPhone(user.phone);
@@ -290,8 +288,7 @@ router.post("/pin-login/verify", async (req, res) => {
       sessionExpiresAt: sessionExpiresAt.toISOString(),
     });
   } catch (err) {
-    console.error("[pin-login/verify]", err);
-    return res.status(500).json({ error: "Internal server error." });
+    return sendFailure(req, res, err, "Your sign-in code could not be checked.");
   }
 });
 
@@ -300,7 +297,7 @@ router.post("/pin-login/verify", async (req, res) => {
 // comes from the session, never from the request. (The super admin has a password instead.)
 router.post("/change-pin", async (req, res) => {
   try {
-    if (!isSameOriginRequest(req)) return res.status(403).json({ error: "A same-origin request is required." });
+    if (!isSameOriginRequest(req)) return res.status(403).json({ error: WRONG_ORIGIN });
     const staff = await loadStaff(req);
     if (!staff) return res.status(401).json({ error: "Please sign in to continue.", code: "session-required" });
     if (staff.role === "super_admin") return res.status(400).json({ error: "Use Change Password for this account." });
@@ -309,7 +306,7 @@ router.post("/change-pin", async (req, res) => {
     if (typeof currentPin !== "string" || typeof newPin !== "string" || !currentPin) {
       return res.status(400).json({ error: "Enter your current PIN and a new PIN." });
     }
-    if (!/^\d{4}$/.test(newPin)) return res.status(400).json({ error: "New PIN must be exactly 4 digits." });
+    if (!/^\d{4}$/.test(newPin)) return res.status(400).json({ error: "The new PIN must be exactly 4 digits." });
 
     const table = staff.kind === "admin" ? adminUsersTable : portalUsersTable;
     const key = staff.kind === "admin" ? adminAttemptKey(staff.phone ?? staff.id) : `portal-change:${staff.id}`;
@@ -317,17 +314,16 @@ router.post("/change-pin", async (req, res) => {
     if (wait) return res.status(429).json({ error: throttleMessage(wait) });
     const [account] = await db.select({ pinHash: table.pinHash }).from(table).where(eq(table.id, staff.id)).limit(1);
     if (!account || !await bcrypt.compare(currentPin, account.pinHash)) {
-      return res.status(403).json({ error: "Current PIN is incorrect." });
+      return res.status(403).json({ error: "The current PIN you entered is not correct." });
     }
     clearAttempts(key);
-    if (newPin === currentPin) return res.status(400).json({ error: "New PIN must be different from current PIN." });
+    if (newPin === currentPin) return res.status(400).json({ error: "Choose a new PIN that is different from the current one." });
 
     await db.update(table).set({ pinHash: await bcrypt.hash(newPin, 10), pinChanged: true, updatedAt: new Date() })
       .where(eq(table.id, staff.id));
     return res.json({ success: true });
   } catch (err) {
-    console.error("[change-pin]", err);
-    return res.status(500).json({ error: "Internal server error." });
+    return sendFailure(req, res, err, "Your PIN could not be changed.");
   }
 });
 

@@ -8,6 +8,7 @@ import { writeAudit } from "../../lib/audit";
 import { adminAttemptKey, clearAttempts, startAttempt, throttleMessage } from "../../lib/login-throttle";
 import { staffOf } from "../../lib/staff-session";
 import { isValidMemberEmail } from "../../lib/member-phone";
+import { failureBody, sendFailure, sendGone } from "../../lib/failure";
 
 const router: IRouter = Router();
 
@@ -120,11 +121,11 @@ async function ensureCoordinatorTeacher(
 }
 
 // GET /api/admin/admin-users
-router.get("/", async (_req, res) => {
+router.get("/", async (req, res) => {
   try {
     res.json(await getEnrichedList());
   } catch (err) {
-    res.status(500).json({ error: "Failed to fetch admin users." });
+    sendFailure(req, res, err, "The users could not be loaded.");
   }
 });
 
@@ -138,11 +139,11 @@ router.post("/", async (req, res) => {
       assignedCourseId?: number | null; curriculumYear?: string;
     };
 
-    if (!name?.trim())  return res.status(400).json({ error: "Name is required." });
-    if (!phone?.trim()) return res.status(400).json({ error: "Phone number is required." });
+    if (!name?.trim())  return res.status(400).json({ error: "Enter a name." });
+    if (!phone?.trim()) return res.status(400).json({ error: "Enter a phone number. It is used to sign in." });
 
     const cleanPhone = phone.replace(/\D/g, "");
-    if (cleanPhone.length !== 10) return res.status(400).json({ error: "Phone must be exactly 10 digits." });
+    if (cleanPhone.length !== 10) return res.status(400).json({ error: "Enter a 10-digit phone number." });
     if (!isValidMemberEmail(email)) return res.status(400).json({ error: EMAIL_REQUIRED });
 
     // Always auto-generate a secure 4-digit PIN — never accept one from the client
@@ -153,16 +154,16 @@ router.post("/", async (req, res) => {
       : "admin";
 
     if (assignedRole === "course_coordinator" && !assignedCourseId) {
-      return res.status(400).json({ error: "Course Coordinators must be assigned to a course." });
+      return res.status(400).json({ error: "Choose the course this Course Coordinator looks after." });
     }
 
     // Uniqueness check
     const [existing] = await db
-      .select({ id: adminUsersTable.id })
+      .select({ name: adminUsersTable.name })
       .from(adminUsersTable)
       .where(eq(adminUsersTable.phone, cleanPhone))
       .limit(1);
-    if (existing) return res.status(409).json({ error: "An admin with this phone number already exists." });
+    if (existing) return res.status(409).json({ error: `${existing.name} already uses this phone number. Each user needs their own, because it is used to sign in.` });
 
     const pinHash = await bcrypt.hash(pin, 10);
     const [created] = await db
@@ -189,8 +190,7 @@ router.post("/", async (req, res) => {
       } catch (teacherErr) {
         // Roll back the coordinator account that was just inserted
         await db.delete(adminUsersTable).where(eq(adminUsersTable.id, created.id));
-        console.error("[admin-users POST] Failed to create/link teacher record — coordinator rolled back:", teacherErr);
-        return res.status(500).json({ error: "Failed to create linked staff record. Coordinator account was not saved." });
+        return sendFailure(req, res, teacherErr, "The coordinator was not added, because their staff record could not be created.");
       }
       await db
         .update(adminUsersTable)
@@ -209,8 +209,7 @@ router.post("/", async (req, res) => {
     });
     res.status(201).json({ admin: list.find((a) => a.id === created.id), pin, linkedExistingTeacher });
   } catch (err) {
-    console.error("[admin-users POST]", err);
-    res.status(500).json({ error: "Failed to create admin user." });
+    sendFailure(req, res, err, "The user could not be added.");
   }
 });
 
@@ -225,18 +224,18 @@ router.put("/:id", async (req, res) => {
     };
 
     const [target] = await db.select().from(adminUsersTable).where(eq(adminUsersTable.id, id)).limit(1);
-    if (!target) return res.status(404).json({ error: "Admin user not found." });
+    if (!target) return sendGone(res, "user");
     if (target.role === SUPER_ADMIN_ROLE && staffOf(req)!.role !== SUPER_ADMIN_ROLE) {
       return res.status(403).json({ error: "Only the super admin can change the super admin account." });
     }
     if (status !== undefined && status !== "active" && status !== "inactive") {
-      return res.status(400).json({ error: "Invalid status." });
+      return res.status(400).json({ error: "Choose Active or Inactive." });
     }
     if (target.role === SUPER_ADMIN_ROLE && status === "inactive") {
-      return res.status(403).json({ error: "Super admin cannot be deactivated." });
+      return res.status(403).json({ error: "The super admin account cannot be turned off, because it is needed to manage the portal." });
     }
 
-    if (!name?.trim()) return res.status(400).json({ error: "Name is required." });
+    if (!name?.trim()) return res.status(400).json({ error: "Enter a name." });
 
     // Determine the effective role (after update)
     const effectiveRole = (role && target.role !== SUPER_ADMIN_ROLE && (ALLOWED_ADMIN_ROLES as readonly string[]).includes(role))
@@ -244,7 +243,7 @@ router.put("/:id", async (req, res) => {
       : target.role;
 
     if (effectiveRole === "course_coordinator" && !assignedCourseId) {
-      return res.status(400).json({ error: "Course Coordinators must be assigned to a course." });
+      return res.status(400).json({ error: "Choose the course this Course Coordinator looks after." });
     }
 
     // Codes for the super admin always go to the address fixed in routes/auth.ts, so theirs is not edited here.
@@ -266,7 +265,7 @@ router.put("/:id", async (req, res) => {
     // Allow role change for non-super-admin
     if (role && target.role !== SUPER_ADMIN_ROLE) {
       if (!(ALLOWED_ADMIN_ROLES as readonly string[]).includes(role)) {
-        return res.status(400).json({ error: "Invalid role." });
+        return res.status(400).json({ error: "Choose a role from the list." });
       }
       updates.role = role as AssignableRole;
     }
@@ -275,18 +274,19 @@ router.put("/:id", async (req, res) => {
     let newCleanPhone: string | undefined;
     if (target.role !== SUPER_ADMIN_ROLE && phone) {
       const cleanPhone = phone.replace(/\D/g, "");
-      if (cleanPhone.length !== 10) return res.status(400).json({ error: "Phone must be exactly 10 digits." });
+      if (cleanPhone.length !== 10) return res.status(400).json({ error: "Enter a 10-digit phone number." });
       const [dup] = await db
-        .select({ id: adminUsersTable.id })
+        .select({ name: adminUsersTable.name })
         .from(adminUsersTable)
         .where(sql`${adminUsersTable.phone} = ${cleanPhone} AND ${adminUsersTable.id} != ${id}`)
         .limit(1);
-      if (dup) return res.status(409).json({ error: "Phone number already in use by another admin." });
+      if (dup) return res.status(409).json({ error: `${dup.name} already uses this phone number. Each user needs their own, because it is used to sign in.` });
       updates.phone = cleanPhone;
       newCleanPhone = cleanPhone;
     }
 
     const previousRole = target.role;
+    let warning: string | undefined;   // the user was saved, but something linked was not
     await db.update(adminUsersTable).set(updates).where(eq(adminUsersTable.id, id));
 
     // Sync linked teacher record if coordinator
@@ -302,7 +302,7 @@ router.put("/:id", async (req, res) => {
           .set(teacherSync)
           .where(eq(teachersTable.id, target.linkedTeacherId));
       } catch (teacherErr) {
-        console.error("[admin-users PUT] Failed to sync teacher record:", teacherErr);
+        warning = failureBody(req, teacherErr, "The user was saved, but their staff record was not updated.").error;
       }
     }
 
@@ -322,7 +322,7 @@ router.put("/:id", async (req, res) => {
           .set({ linkedTeacherId: teacherResult.id })
           .where(eq(adminUsersTable.id, id));
       } catch (teacherErr) {
-        console.error("[admin-users PUT] Failed to auto-create teacher on role change:", teacherErr);
+        warning = failureBody(req, teacherErr, "The user was saved, but their staff record could not be created.").error;
       }
     }
 
@@ -349,10 +349,9 @@ router.put("/:id", async (req, res) => {
       entityId:   id,
       newValue:   auditNewValue,
     });
-    res.json(list.find((a) => a.id === id));
+    res.json({ ...list.find((a) => a.id === id), warning });
   } catch (err) {
-    console.error("[admin-users PUT]", err);
-    res.status(500).json({ error: "Failed to update admin user." });
+    sendFailure(req, res, err, "The user could not be saved.");
   }
 });
 
@@ -362,8 +361,8 @@ router.patch("/:id/reset-pin", async (req, res) => {
     const id = parseInt(req.params.id);
 
     const [target] = await db.select().from(adminUsersTable).where(eq(adminUsersTable.id, id)).limit(1);
-    if (!target) return res.status(404).json({ error: "Admin user not found." });
-    if (target.role === SUPER_ADMIN_ROLE) return res.status(403).json({ error: "Cannot reset super admin PIN this way." });
+    if (!target) return sendGone(res, "user");
+    if (target.role === SUPER_ADMIN_ROLE) return res.status(403).json({ error: "The super admin signs in with a password, not a PIN. Use Change Password instead." });
 
     const newPin  = String(randomInt(1000, 10000));
     const pinHash = await bcrypt.hash(newPin, 10);
@@ -377,8 +376,7 @@ router.patch("/:id/reset-pin", async (req, res) => {
     });
     res.json({ pin: newPin });
   } catch (err) {
-    console.error("[admin-users reset-pin]", err);
-    res.status(500).json({ error: "Failed to reset PIN." });
+    sendFailure(req, res, err, "The PIN could not be reset.");
   }
 });
 
@@ -389,13 +387,14 @@ router.patch("/:id/status", async (req, res) => {
     const { status } = req.body as { status?: string };
 
     const [target] = await db.select().from(adminUsersTable).where(eq(adminUsersTable.id, id)).limit(1);
-    if (!target) return res.status(404).json({ error: "Admin user not found." });
-    if (target.role === SUPER_ADMIN_ROLE) return res.status(403).json({ error: "Super admin cannot be deactivated." });
-    if (status !== "active" && status !== "inactive") return res.status(400).json({ error: "Invalid status." });
+    if (!target) return sendGone(res, "user");
+    if (target.role === SUPER_ADMIN_ROLE) return res.status(403).json({ error: "The super admin account cannot be turned off, because it is needed to manage the portal." });
+    if (status !== "active" && status !== "inactive") return res.status(400).json({ error: "Choose Active or Inactive." });
 
     await db.update(adminUsersTable).set({ status, updatedById: staffOf(req)!.id, updatedAt: new Date() }).where(eq(adminUsersTable.id, id));
 
     // Mirror status to linked teacher record
+    let warning: string | undefined;
     if (target.linkedTeacherId) {
       const teacherStatus = status === "active" ? "Active" : "Inactive";
       try {
@@ -404,7 +403,7 @@ router.patch("/:id/status", async (req, res) => {
           .set({ status: teacherStatus as "Active" | "Inactive" })
           .where(eq(teachersTable.id, target.linkedTeacherId));
       } catch (teacherErr) {
-        console.error("[admin-users status] Failed to mirror status to teacher:", teacherErr);
+        warning = failureBody(req, teacherErr, "The status was changed, but not on their staff record.").error;
       }
     }
 
@@ -415,9 +414,9 @@ router.patch("/:id/status", async (req, res) => {
       entityId:   id,
       newValue:   { status },
     });
-    res.json({ success: true, status });
+    res.json({ success: true, status, warning });
   } catch (err) {
-    res.status(500).json({ error: "Failed to update status." });
+    sendFailure(req, res, err, "The status could not be changed.");
   }
 });
 
@@ -426,8 +425,8 @@ router.delete("/:id", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     const [target] = await db.select().from(adminUsersTable).where(eq(adminUsersTable.id, id)).limit(1);
-    if (!target) return res.status(404).json({ error: "Admin user not found." });
-    if (target.role === SUPER_ADMIN_ROLE) return res.status(403).json({ error: "Super admin cannot be deleted." });
+    if (!target) return sendGone(res, "user");
+    if (target.role === SUPER_ADMIN_ROLE) return res.status(403).json({ error: "The super admin account cannot be deleted, because it is needed to manage the portal." });
 
     // Delete linked teacher record first (cascade cleans up section/course assignments).
     // Fail-fast: if teacher deletion fails, do not delete the coordinator account either.
@@ -445,7 +444,7 @@ router.delete("/:id", async (req, res) => {
     });
     res.json({ success: true });
   } catch (err) {
-    res.status(500).json({ error: "Failed to delete admin user." });
+    sendFailure(req, res, err, "The user could not be deleted.");
   }
 });
 
@@ -462,7 +461,7 @@ router.post("/super-admin/change-password", async (req, res) => {
       return res.status(400).json({ error: "Enter your current password and a new password." });
     }
     if (newPassword.length < 12) {
-      return res.status(400).json({ error: "Password must be at least 12 characters." });
+      return res.status(400).json({ error: "The new password is too short. Use at least 12 characters." });
     }
 
     const key = adminAttemptKey("super");
@@ -470,7 +469,7 @@ router.post("/super-admin/change-password", async (req, res) => {
     if (wait) return res.status(429).json({ error: throttleMessage(wait) });
     const [superAdmin] = await db.select().from(adminUsersTable).where(eq(adminUsersTable.id, staff.id)).limit(1);
     if (!superAdmin || !await bcrypt.compare(currentPassword, superAdmin.pinHash)) {
-      return res.status(403).json({ error: "Current password is incorrect." });
+      return res.status(403).json({ error: "The current password you entered is not correct." });
     }
     clearAttempts(key);
     if (currentPassword === newPassword) {
@@ -485,8 +484,7 @@ router.post("/super-admin/change-password", async (req, res) => {
     });
     return res.json({ success: true });
   } catch (err) {
-    console.error("[super-admin/change-password]", err);
-    return res.status(500).json({ error: "Failed to change password." });
+    return sendFailure(req, res, err, "The password could not be changed.");
   }
 });
 

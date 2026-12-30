@@ -15,6 +15,7 @@ import {
   adminApi, type BulkEmailRecipients, type BulkEmailSource, type BulkEmailStatus,
 } from "@/lib/adminApi";
 import { RichTextEditor, isEditorEmpty } from "./RichTextEditor";
+import { errorMessage } from "@/lib/errors";
 
 // Compose → preview → confirm → send, then live results with "Retry failed". Recipients are
 // resolved on the server from the selected record ids; each address gets its own email.
@@ -56,7 +57,7 @@ export function SendEmailDialog({ source, ids, onClose }: Props) {
     let cancelled = false;
     adminApi.bulkEmail.recipients(source, ids)
       .then(result => { if (!cancelled) setRecipients(result); })
-      .catch(err => { if (!cancelled) setLoadError(err instanceof Error ? err.message : "Could not load recipients."); });
+      .catch(err => { if (!cancelled) setLoadError(errorMessage(err, "The recipients could not be loaded.")); });
     return () => { cancelled = true; };
   }, [source, ids]);
 
@@ -64,7 +65,10 @@ export function SendEmailDialog({ source, ids, onClose }: Props) {
   useEffect(() => {
     if (status?.status !== "sending") return;
     const timer = window.setTimeout(() => {
-      adminApi.bulkEmail.status(status.id).then(setStatus).catch(() => { /* keep polling */ });
+      adminApi.bulkEmail.status(status.id).then(next => { setErrors({}); setStatus(next); }).catch(err => {
+        setErrors({ send: errorMessage(err, "The delivery status could not be updated. The email is still being sent.") });
+        setStatus({ ...status }); // keep polling
+      });
     }, POLL_MS);
     return () => window.clearTimeout(timer);
   }, [status]);
@@ -88,7 +92,7 @@ export function SendEmailDialog({ source, ids, onClose }: Props) {
       const preview = await adminApi.bulkEmail.preview(subject, body);
       setPreviewHtml(preview.html);
     } catch (err) {
-      setErrors(prev => ({ ...prev, send: err instanceof Error ? err.message : "Could not show the preview." }));
+      setErrors(prev => ({ ...prev, send: errorMessage(err, "The preview could not be shown.") }));
     } finally {
       setPreviewLoading(false);
     }
@@ -109,7 +113,7 @@ export function SendEmailDialog({ source, ids, onClose }: Props) {
       setConfirming(false);
     } catch (err) {
       setConfirming(false);
-      setErrors({ send: err instanceof Error ? err.message : "Could not send the email." });
+      setErrors({ send: errorMessage(err, "The email could not be sent.") });
     } finally {
       setSubmitting(false);
     }
@@ -121,7 +125,7 @@ export function SendEmailDialog({ source, ids, onClose }: Props) {
     try {
       setStatus(await adminApi.bulkEmail.retry(status.id));
     } catch (err) {
-      setErrors({ send: err instanceof Error ? err.message : "Could not retry the failed recipients." });
+      setErrors({ send: errorMessage(err, "The email could not be sent again.") });
     } finally {
       setRetrying(false);
     }

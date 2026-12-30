@@ -9,6 +9,7 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { apiFetch, errorMessage, failureFrom, RequestError } from "@/lib/errors";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -63,19 +64,22 @@ export default function Register() {
   const [deskError, setDeskError] = useState("");
 
   useEffect(() => {
-    fetch("/api/settings")
+    apiFetch("/api/settings")
       .then(async response => {
-        if (!response.ok) throw new Error("Registration settings could not be loaded.");
+        if (!response.ok) throw await failureFrom(response);
         return response.json() as Promise<Record<string, string>>;
       })
       .then(settings => {
         const year = settings.registration_curriculum_year?.trim();
-        if (!year) throw new Error("The registration curriculum year is not configured.");
+        if (!year) {
+          setCurriculumYearError("The registration school year has not been set yet. Please contact the administration.");
+          return;
+        }
         const range = year.match(/^(\d{4})-(\d{4})$/);
         setCurriculumYear(range ? `${range[1]}–${range[2].slice(-2)}` : year);
       })
       .catch(error => {
-        setCurriculumYearError(error instanceof Error ? error.message : "The registration curriculum year is unavailable.");
+        setCurriculumYearError(errorMessage(error, "The registration school year could not be loaded."));
       })
       .finally(() => setCurriculumYearLoading(false));
   }, []);
@@ -130,22 +134,19 @@ export default function Register() {
       return;
     }
     try {
-      const res = await fetch("/api/payments/record-membership", {
+      const res = await apiFetch("/api/payments/record-membership", {
         method:  "POST",
         headers: { "Content-Type": "application/json" },
         body:    JSON.stringify({ studentCode: success.code, paymentIntentId }),
       });
       if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
-        const msg  = (body as { error?: string }).error ?? "Failed to record payment.";
-        // Surface the error — do NOT mark as paid when recording failed
-        setSuccess(prev => prev ? { ...prev, recordError: msg } : prev);
-        window.scrollTo({ top: 0, behavior: "smooth" });
-        return;
+        throw await failureFrom(res);
       }
-    } catch {
-      // Network failure — surface an actionable error rather than silent success
-      setSuccess(prev => prev ? { ...prev, recordError: "Network error while recording your payment. Please contact the Gurukul office." } : prev);
+    } catch (err) {
+      // Never shown as paid when recording failed. The card was charged, so the parent must not try again.
+      const recordError = err instanceof RequestError && err.explained ? err.message
+        : "Your card payment went through, but it could not be recorded on your registration. Do not pay again; please contact the Gurukul office.";
+      setSuccess(prev => prev ? { ...prev, recordError } : prev);
       window.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }

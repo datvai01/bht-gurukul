@@ -2,6 +2,7 @@ import type { RequestHandler } from "express";
 import { accessFor } from "../../lib/admin-access";
 import { isSameOriginRequest } from "../../lib/admin-session";
 import { loadStaff, rememberStaff } from "../../lib/staff-session";
+import { WRONG_ORIGIN, sendFailure } from "../../lib/failure";
 
 /**
  * Runs before every /api/admin route: works out who is signed in from the signed cookies and
@@ -20,16 +21,15 @@ export const adminGate: RequestHandler = async (req, res, next) => {
       return;
     }
     if (!access.includes(staff.role)) {
-      res.status(403).json({ error: "Your account does not have access to this." });
+      res.status(403).json({ error: "Your role does not allow this. Ask an administrator if you need access." });
       return;
     }
     if (req.method !== "GET" && req.method !== "HEAD" && !isSameOriginRequest(req)) {
-      res.status(403).json({ error: "A same-origin request is required." });
+      res.status(403).json({ error: WRONG_ORIGIN });
       return;
     }
     next();
   } catch (err) {
-    req.log.error({ err }, "Failed to verify staff session");
-    res.status(500).json({ error: "Could not verify your session." });
+    sendFailure(req, res, err, "We could not check your sign-in.");
   }
 };

@@ -18,6 +18,7 @@ import { useAuth } from "../AuthContext";
 import { changePin } from "../auth";
 import { adminApi } from "@/lib/adminApi";
 import { invalidateSiteContentCache } from "@/hooks/useSiteContent";
+import { errorMessage, showError, showLoadError } from "@/lib/errors";
 
 type AdminTab = "academic" | "account" | "payments" | "website" | "policies" | "system" | "email";
 
@@ -114,7 +115,7 @@ export default function Settings() {
       setNewPassword(""); setConfirmPassword(""); setCurrentPassword("");
       setTimeout(() => setPwSaved(false), 3000);
     } catch (err: any) {
-      setPwError(err?.message ?? "Failed to change password.");
+      setPwError(errorMessage(err, "The password could not be changed."));
     } finally {
       setPwSaving(false);
     }
@@ -178,7 +179,7 @@ export default function Settings() {
         if (s.footer_facebook_url !== undefined) setScFacebook(s.footer_facebook_url);
         if (s.footer_instagram_url !== undefined) setScInstagram(s.footer_instagram_url);
       })
-      .catch(() => setScError("Failed to load site content."))
+      .catch(err => setScError(errorMessage(err, "The website text could not be loaded.")))
       .finally(() => setScLoading(false));
   }, [isAdmin]);
 
@@ -190,8 +191,8 @@ export default function Settings() {
       invalidateSiteContentCache();
       setScSaved(section);
       setTimeout(() => setScSaved(null), 3000);
-    } catch {
-      setScError("Failed to save. Please try again.");
+    } catch (err) {
+      setScError(errorMessage(err, "The website text could not be saved."));
     } finally {
       setScSaving(null);
     }
@@ -203,7 +204,7 @@ export default function Settings() {
       .then((s: Record<string, string>) => {
         if (s.audit_retention_days) setAuditRetentionDays(s.audit_retention_days);
       })
-      .catch(() => {});
+      .catch(err => showLoadError(err, "The settings could not be loaded. Refresh the page before changing anything."));
   }, [isAdmin]);
 
   useEffect(() => {
@@ -222,7 +223,7 @@ export default function Settings() {
         if (s.session_start_date !== undefined) setSessionStartDate(s.session_start_date);
         if (s.session_end_date   !== undefined) setSessionEndDate(s.session_end_date);
       })
-      .catch(() => {});
+      .catch(err => showLoadError(err, "The settings could not be loaded. Refresh the page before changing anything."));
   }, [isAdmin]);
 
   async function saveRegWindow() {
@@ -246,8 +247,8 @@ export default function Settings() {
       });
       setRegWinSaved(true);
       setTimeout(() => setRegWinSaved(false), 3000);
-    } catch {
-      setRegWinError("Failed to save. Please try again.");
+    } catch (err) {
+      setRegWinError(errorMessage(err, "The registration dates could not be saved."));
     } finally {
       setRegWinSaving(false);
     }
@@ -265,8 +266,8 @@ export default function Settings() {
       await adminApi.settings.saveAll({ audit_retention_days: String(days) });
       setAuditRetSaved(true);
       setTimeout(() => setAuditRetSaved(false), 3000);
-    } catch {
-      setAuditRetError("Failed to save retention setting.");
+    } catch (err) {
+      setAuditRetError(errorMessage(err, "The number of days could not be saved."));
     } finally {
       setAuditRetSaving(false);
     }
@@ -283,7 +284,7 @@ export default function Settings() {
         setStripeCourseFee(s.stripe_course_fee ?? "35");
         setBagSuppliesFee(s.bag_supplies_fee ?? "11");
       })
-      .catch(() => setStripeError("Failed to load payment settings."))
+      .catch(err => setStripeError(errorMessage(err, "The payment settings could not be loaded.")))
       .finally(() => setStripeLoading(false));
   }, [isAdmin]);
 
@@ -305,8 +306,8 @@ export default function Settings() {
       }
       setStripeSaved(true);
       setTimeout(() => setStripeSaved(false), 3000);
-    } catch {
-      setStripeError("Failed to save payment settings. Please try again.");
+    } catch (err) {
+      setStripeError(errorMessage(err, "The payment settings could not be saved."));
     } finally {
       setStripeSaving(false);
     }
@@ -325,7 +326,7 @@ export default function Settings() {
       setCurrentPin(""); setNewPin(""); setConfirmPin("");
       setTimeout(() => setPinSaved(false), 3000);
     } catch (err: any) {
-      setPinError(err?.message ?? "Failed to change PIN.");
+      setPinError(errorMessage(err, "Your PIN could not be changed."));
     } finally {
       setPinSaving(false);
     }
@@ -345,8 +346,8 @@ export default function Settings() {
       setPendingYear(null);
       setSaved("year");
       setTimeout(() => setSaved(null), 3000);
-    } catch {
-      setYearError("Failed to save. Please try again.");
+    } catch (err) {
+      setYearError(errorMessage(err, "The school year could not be saved."));
     } finally {
       setYearSaving(false);
     }
@@ -387,8 +388,8 @@ export default function Settings() {
       const result = await adminApi.settings.addCurriculumYear(kind, status.nextYear);
       if (kind === "active") setActiveYearsList(result.list);
       else                   setRegYearsList(result.list);
-    } catch {
-      // silently ignore; user can retry
+    } catch (err) {
+      showError(err, "The next school year could not be added.");
     } finally {
       setSaving(false);
     }

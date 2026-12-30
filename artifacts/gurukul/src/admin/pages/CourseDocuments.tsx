@@ -2,6 +2,7 @@ import { useState, useMemo, useEffect } from "react";
 import { FileText, Download, Eye, Filter, Search, BookOpen, FileSpreadsheet, BookMarked, ClipboardList, Layers } from "lucide-react";
 import { adminApi } from "@/lib/adminApi";
 import { Input } from "@/components/ui/input";
+import { showLoadError } from "@/lib/errors";
 
 type Doc = {
   id: number; title: string;
@@ -71,7 +72,7 @@ export default function CourseDocuments() {
     setLoadingCourses(true);
     adminApi.courses.list()
       .then(data => setCourses(data as CourseRow[]))
-      .catch(() => setCourses([]))
+      .catch(err => showLoadError(err, "The courses could not be loaded."))
       .finally(() => setLoadingCourses(false));
   }, []);
 

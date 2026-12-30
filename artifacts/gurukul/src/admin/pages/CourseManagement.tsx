@@ -11,6 +11,7 @@ import { canAccess } from "../rbac";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { toast } from "sonner";
+import { showError, showLoadError } from "@/lib/errors";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -83,8 +84,8 @@ function SectionChip({
       setSelectedTeacherId("");
       setAssigning(false);
       toast.success(`${teacher?.name} assigned to ${section.sectionName}`);
-    } catch {
-      toast.error("Failed to assign teacher");
+    } catch (err) {
+      showError(err, "The staff member could not be assigned to this section.");
     } finally {
       setSavingTeacher(false);
     }
@@ -98,8 +99,8 @@ function SectionChip({
         teachers: (section.teachers ?? []).filter(t => t.id !== teacherId),
       });
       toast.success(`${teacherName} removed from ${section.sectionName}`);
-    } catch {
-      toast.error("Failed to remove teacher");
+    } catch (err) {
+      showError(err, "The staff member could not be removed from this section.");
     }
   }
 
@@ -196,18 +197,20 @@ function AddSectionForm({
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     if (!name.trim()) { toast.error("Section name is required"); return; }
+    const capacity = Number(cap);
+    if (!Number.isInteger(capacity) || capacity < 1) { toast.error("Class size must be a whole number of 1 or more"); return; }
     setSaving(true);
     try {
       let s: SectionRow;
       if (existing) {
-        s = await adminApi.courses.updateSection(existing.id, { sectionName: name.trim(), capacity: existing.capacity }) as SectionRow;
+        s = await adminApi.courses.updateSection(existing.id, { sectionName: name.trim(), capacity }) as SectionRow;
       } else {
-        s = await adminApi.courses.addSection(levelId, { sectionName: name.trim(), capacity: Number(cap) }) as SectionRow;
+        s = await adminApi.courses.addSection(levelId, { sectionName: name.trim(), capacity }) as SectionRow;
       }
       toast.success(existing ? "Section updated!" : "Section added!");
       onSave(s);
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to save section");
+      showError(err, "The section could not be saved.");
     } finally {
       setSaving(false);
     }
@@ -222,9 +225,11 @@ function AddSectionForm({
         className="h-8 text-xs w-44"
       />
 
-      {!existing && (
-        <Input value={cap} onChange={e => setCap(e.target.value)} type="number" min={1} placeholder="Cap" className="h-8 text-xs w-20" />
-      )}
+      {/* Registration closes for a level once its sections are full. */}
+      <label className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        Class size
+        <Input value={cap} onChange={e => setCap(e.target.value)} type="number" min={1} className="h-8 text-xs w-20" />
+      </label>
       <Button type="submit" size="sm" className="h-8 px-3 text-xs" disabled={saving}>{saving ? "Saving…" : existing ? "Update" : "Add"}</Button>
       <button type="button" onClick={onCancel} className="text-muted-foreground hover:text-secondary"><X className="w-4 h-4" /></button>
     </form>
@@ -257,7 +262,7 @@ function LevelAccordion({
           .map(t => ({ id: t.id, name: t.name }));
         setAllTeachers(senior);
       })
-      .catch(() => { /* silent */ });
+      .catch(err => showLoadError(err, "The staff list could not be loaded, so staff cannot be assigned."));
   }, []);
 
   async function handleSectionChange(s: LevelStudent, newSectionId: number | null) {
@@ -271,8 +276,8 @@ function LevelAccordion({
           : st
       ));
       toast.success(`${s.studentName} moved to ${sec?.sectionName ?? "Unassigned"}`);
-    } catch {
-      toast.error("Failed to update section");
+    } catch (err) {
+      showError(err, "The student could not be moved to that section.");
     } finally {
       setSaving(prev => { const n = new Set(prev); n.delete(s.enrollmentId); return n; });
     }
@@ -284,7 +289,7 @@ function LevelAccordion({
       try {
         const studentData = await adminApi.courses.levelStudents(level.id) as LevelStudent[];
         setStudents(studentData);
-      } catch { setStudents([]); }
+      } catch (err) { setStudents([]); showLoadError(err, "The students in this level could not be loaded."); }
       finally { setLoadingStudents(false); }
     }
     setExpanded(!expanded);
@@ -297,7 +302,7 @@ function LevelAccordion({
       onSectionsChange(level.id, level.sections.filter(s => s.id !== id));
       toast.success("Section removed.");
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to remove section");
+      showError(err, "The section could not be removed.");
     }
   }
 
@@ -535,7 +540,7 @@ function CourseFormPanel({
     try {
       await adminApi.courses.updateLevel(lvlId, { className: trimmed });
       setLocalLevels(prev => prev.map(l => l.id === lvlId ? { ...l, className: trimmed } : l));
-    } catch { toast.error("Failed to rename level"); }
+    } catch (err) { showError(err, "The level could not be renamed."); }
     finally { setBusy(null); setEditLvlId(null); }
   }
 
@@ -547,8 +552,7 @@ function CourseFormPanel({
       setLocalLevels(prev => prev.filter(l => l.id !== lvl.id));
       toast.success(`${lvl.className} deleted`);
     } catch (e: unknown) {
-      const msg = (e instanceof Error ? e.message : "") || "Cannot delete level — students may be enrolled";
-      toast.error(msg);
+      showError(e, "The level could not be deleted.");
     }
     finally { setBusy(null); }
   }
@@ -562,7 +566,7 @@ function CourseFormPanel({
       setLocalLevels(prev => prev.map(l =>
         l.id !== lvlId ? l : { ...l, sections: l.sections.map(s => s.id === secId ? { ...s, sectionName: trimmed } : s) }
       ));
-    } catch { toast.error("Failed to rename section"); }
+    } catch (err) { showError(err, "The section could not be renamed."); }
     finally { setBusy(null); setEditSecId(null); }
   }
 
@@ -573,7 +577,7 @@ function CourseFormPanel({
       setLocalLevels(prev => prev.map(l =>
         l.id !== lvlId ? l : { ...l, sections: l.sections.filter(s => s.id !== secId) }
       ));
-    } catch { toast.error("Failed to delete section"); }
+    } catch (err) { showError(err, "The section could not be deleted."); }
     finally { setBusy(null); }
   }
 
@@ -588,7 +592,7 @@ function CourseFormPanel({
       ));
       setAddSecFor(null);
       setNewSecName("");
-    } catch { toast.error("Failed to add section"); }
+    } catch (err) { showError(err, "The section could not be added."); }
     finally { setBusy(null); }
   }
 
@@ -603,7 +607,7 @@ function CourseFormPanel({
       setLocalLevels(prev => [...prev, { ...lvl, sections: [] }]);
       setAddingLevel(false);
       setNewLvlName("");
-    } catch { toast.error("Failed to add level"); }
+    } catch (err) { showError(err, "The level could not be added."); }
     finally { setBusy(null); }
   }
 
@@ -612,7 +616,7 @@ function CourseFormPanel({
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
       <div className="relative w-full max-w-lg bg-white h-full overflow-y-auto shadow-2xl flex flex-col">
         <div className="px-6 py-5 border-b border-border flex items-center justify-between bg-secondary text-white">
-          <h2 className="font-bold text-lg">{editing ? "Edit Course" : "Create Course"}</h2>
+          <h2 className="font-bold text-lg text-white">{editing ? "Edit Course" : "Create Course"}</h2>
           <button onClick={onClose}><X className="w-5 h-5 text-white/70 hover:text-white" /></button>
         </div>
 
@@ -996,7 +1000,7 @@ export default function CourseManagement() {
         if (prev && data.some(c => c.id === prev)) return prev;
         return data.length > 0 ? data[0].id : null;
       });
-    } catch { setCourses([]); }
+    } catch (err) { setCourses([]); showLoadError(err, "The courses could not be loaded."); }
     finally { setLoading(false); }
   }, [showArchived]);
 
@@ -1012,7 +1016,7 @@ export default function CourseManagement() {
   }
 
   async function handleFormSave(data: FormData) {
-    if (!data.name.trim()) { toast.error("Course name is required"); return; }
+    if (!data.name.trim()) { toast.error("Enter a name for the course."); return; }
     setFormLoading(true);
     try {
       if (editingCourse) {
@@ -1026,7 +1030,7 @@ export default function CourseManagement() {
       setEditingCourse(null);
       loadCourses();
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to save course");
+      showError(err, "The course could not be saved.");
     } finally {
       setFormLoading(false);
     }
@@ -1038,7 +1042,7 @@ export default function CourseManagement() {
       toast.success(res.archived ? `"${course.name}" archived.` : `"${course.name}" restored.`);
       loadCourses();
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to archive course");
+      showError(err, "The course could not be archived or restored.");
     }
     setConfirm(null);
   }
@@ -1050,17 +1054,17 @@ export default function CourseManagement() {
       if (selectedId === course.id) setSelectedId(null);
       loadCourses();
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to delete course");
+      showError(err, "The course could not be deleted.");
     }
     setConfirm(null);
   }
 
   async function handleAddLevel(courseId: number) {
-    if (!newLevelName.trim()) { toast.error("Level name is required"); return; }
+    if (!newLevelName.trim()) { toast.error("Enter a name for the level."); return; }
     const course = courses.find(c => c.id === courseId);
     if (!course) return;
     const nextLevelNum = Math.max(0, ...course.levels.map(l => l.level)) + 1;
-    if (nextLevelNum > 7) { toast.error("Maximum 7 levels per course"); return; }
+    if (nextLevelNum > 7) { toast.error("This course already has 7 levels, which is the most a course can have."); return; }
     try {
       await adminApi.courses.addLevel(courseId, { levelNumber: nextLevelNum, className: newLevelName.trim() });
       toast.success("Level added!");
@@ -1068,7 +1072,7 @@ export default function CourseManagement() {
       setNewLevelName("");
       loadCourses();
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to add level");
+      showError(err, "The level could not be added.");
     }
   }
 
@@ -1079,7 +1083,7 @@ export default function CourseManagement() {
       toast.success("Level removed.");
       loadCourses();
     } catch (err: unknown) {
-      toast.error(err instanceof Error ? err.message : "Failed to remove level");
+      showError(err, "The level could not be removed.");
     }
   }
 

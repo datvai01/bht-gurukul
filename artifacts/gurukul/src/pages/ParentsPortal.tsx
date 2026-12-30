@@ -11,6 +11,8 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { adminApi } from "@/lib/adminApi";
+import { formatMemberPhone, validateMemberPhone } from "@/lib/validators";
+import { apiFetch, errorMessage, failureFrom, showLoadError } from "@/lib/errors";
 
 const REGISTER_HREF = "/register";
 
@@ -166,8 +168,9 @@ function WeeklyUpdatesSection() {
 
   // The parent proves they own the membership with a code emailed to the address on file.
   async function sendCode() {
-    if (phone.replace(/\D/g, "").length < 10) {
-      setPhoneErr("Please enter a valid 10-digit phone number.");
+    const invalid = validateMemberPhone(phone);
+    if (invalid) {
+      setPhoneErr(invalid);
       return;
     }
     setVerifying(true);
@@ -178,7 +181,7 @@ function WeeklyUpdatesSection() {
       setCode("");
       setPhase("code");
     } catch (err) {
-      setPhoneErr(err instanceof Error ? err.message : "We couldn't send a code. Please try again.");
+      setPhoneErr(errorMessage(err, "We could not send a code."));
     } finally {
       setVerifying(false);
     }
@@ -192,7 +195,7 @@ function WeeklyUpdatesSection() {
       setPhase("unlocked");
       void loadFamilyUpdates();
     } catch (err) {
-      setPhoneErr(err instanceof Error ? err.message : "That code did not work. Please try again.");
+      setPhoneErr(errorMessage(err, "We could not check your code."));
     } finally {
       setVerifying(false);
     }
@@ -202,9 +205,11 @@ function WeeklyUpdatesSection() {
     setLoadingUpdates(true);
     const load = async (url: string) => {
       try {
-        const data = await (await fetch(url, { credentials: "same-origin" })).json();
-        return Array.isArray(data) ? data : [];
-      } catch {
+        const response = await apiFetch(url);
+        if (!response.ok) throw await failureFrom(response);
+        return await response.json();
+      } catch (err) {
+        showLoadError(err, "Your class updates and messages could not be loaded.");
         return [];
       }
     };
@@ -293,10 +298,11 @@ function WeeklyUpdatesSection() {
                       className="w-full border border-border rounded-xl px-4 py-3 text-center text-lg font-semibold focus:outline-none focus:ring-2 focus:ring-primary/40 focus:border-primary"
                       placeholder="(614) 555-0100"
                       value={phone}
-                      onChange={(e) => { setPhone(e.target.value); setPhoneErr(""); }}
+                      onChange={(e) => { setPhone(formatMemberPhone(e.target.value)); setPhoneErr(""); }}
                       onKeyDown={(e) => e.key === "Enter" && sendCode()}
                       autoFocus
                     />
+                    <p className="mt-1.5 text-xs text-center text-muted-foreground">For a number in India, start with +91.</p>
                     {phoneErr && <p className="text-sm text-red-500 text-center mt-2 font-medium">{phoneErr}</p>}
                   </div>
                   <Button className="w-full" onClick={sendCode} disabled={verifying || !phone.trim()}>

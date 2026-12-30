@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { auditLogsTable, portalSettingsTable } from "@workspace/db/schema";
 import { desc, and, eq, gte, lte, like, sql } from "drizzle-orm";
+import { sendFailure } from "../../lib/failure";
 
 const router: IRouter = Router();
 
@@ -32,7 +33,7 @@ async function purgeOldEntries(days: number): Promise<number> {
 }
 
 // GET /api/admin/audit/users — distinct user names for dropdown filter
-router.get("/users", async (_req, res) => {
+router.get("/users", async (req, res) => {
   try {
     const rows = await db
       .selectDistinct({ name: auditLogsTable.adminName })
@@ -40,12 +41,12 @@ router.get("/users", async (_req, res) => {
       .orderBy(auditLogsTable.adminName);
     res.json(rows.map((r) => r.name));
   } catch (err) {
-    res.status(500).json({ error: "Failed to fetch users" });
+    sendFailure(req, res, err, "The list of people could not be loaded.");
   }
 });
 
 // GET /api/admin/audit/activity — last-7-day feature traffic per module per day (stacked bar)
-router.get("/activity", async (_req, res) => {
+router.get("/activity", async (req, res) => {
   try {
     const sevenDaysAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
 
@@ -86,7 +87,7 @@ router.get("/activity", async (_req, res) => {
 
     res.json({ modules, days: chartDays });
   } catch (err) {
-    res.status(500).json({ error: "Failed to fetch audit activity" });
+    sendFailure(req, res, err, "The audit chart could not be loaded.");
   }
 });
 
@@ -145,8 +146,7 @@ router.get("/", async (req, res) => {
       retentionDays,
     });
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch audit logs");
-    res.status(500).json({ error: "Failed to fetch audit logs" });
+    sendFailure(req, res, err, "The audit records could not be loaded.");
   }
 });
 
@@ -157,8 +157,7 @@ router.post("/purge", async (req, res) => {
     const deleted = await purgeOldEntries(days);
     res.json({ success: true, deleted, retentionDays: days });
   } catch (err) {
-    req.log.error({ err }, "Failed to purge audit logs");
-    res.status(500).json({ error: "Failed to purge audit logs" });
+    sendFailure(req, res, err, "The old audit records could not be removed.");
   }
 });
 
@@ -215,8 +214,7 @@ router.get("/export", async (req, res) => {
     res.setHeader("Content-Disposition", `attachment; filename="audit-log-${new Date().toISOString().slice(0,10)}.csv"`);
     res.send(csv);
   } catch (err) {
-    req.log.error({ err }, "Failed to export audit logs");
-    res.status(500).json({ error: "Failed to export audit logs" });
+    sendFailure(req, res, err, "The audit file could not be created.");
   }
 });
 

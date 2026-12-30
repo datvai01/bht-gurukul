@@ -32,6 +32,8 @@ import {
 } from "../../lib/bulk-email-content";
 import { deliverBulkEmail, isDelivering, resetFailedRecipients } from "../../lib/bulk-email-delivery";
 import { pgErrorInfo } from "../../lib/pg-error";
+import { ADMIN_SIGN_IN, WRONG_ORIGIN, sendFailure } from "../../lib/failure";
+import { emailFailureReason } from "../../lib/email";
 
 const router: IRouter = Router();
 
@@ -40,12 +42,12 @@ const SOURCE_LABEL: Record<Source, string> = { students: "Student Management", m
 
 async function requireAdmin(req: Request, res: Response): Promise<VerifiedAdmin | null> {
   if (req.method !== "GET" && !isSameOriginRequest(req)) {
-    res.status(403).json({ error: "A same-origin request is required." });
+    res.status(403).json({ error: WRONG_ORIGIN });
     return null;
   }
   const admin = await getVerifiedAdmin(req);
   if (!admin) {
-    res.status(401).json({ error: "An active admin session is required to send email." });
+    res.status(401).json({ error: ADMIN_SIGN_IN });
     return null;
   }
   return admin;
@@ -91,7 +93,7 @@ async function resolveSelection(req: Request, res: Response): Promise<{ source: 
   const source = parseSource(body?.source);
   const ids = parseSelectedIds(body?.ids);
   if (!source || !ids) {
-    res.status(400).json({ error: "Choose Student or Member Management and select at least one record." });
+    res.status(400).json({ error: "Select at least one student or member first." });
     return null;
   }
   const { records, notFound } = await loadSelectedRecords(source, ids);
@@ -140,7 +142,7 @@ async function bulkEmailSummary(id: number) {
     pendingCount: count("pending") + count("sending"),
     failures: recipients
       .filter(r => r.status === "failed")
-      .map(r => ({ email: r.email, names: r.names, error: r.error ?? "Send failed" })),
+      .map(r => ({ email: r.email, names: r.names, error: emailFailureReason(r.error) })),
   };
 }
 
@@ -152,8 +154,7 @@ router.post("/recipients", async (req, res) => {
     if (!resolved) return;
     res.json(selectionSummary(resolved.list, resolved.notFound));
   } catch (err) {
-    req.log.error({ err }, "Failed to resolve email recipients");
-    res.status(500).json({ error: "Could not load the recipients." });
+    sendFailure(req, res, err, "The recipients could not be loaded.");
   }
 });
 
@@ -165,8 +166,7 @@ router.post("/preview", async (req, res) => {
     if (!message.ok) return void res.status(400).json({ error: message.error });
     res.json({ subject: message.subject, html: renderEmailHtml(message.subject, message.bodyHtml), text: message.bodyText });
   } catch (err) {
-    req.log.error({ err }, "Failed to render email preview");
-    res.status(500).json({ error: "Could not render the preview." });
+    sendFailure(req, res, err, "The preview could not be created.");
   }
 });
 
@@ -177,7 +177,7 @@ router.post("/send", async (req, res) => {
     if (!admin) return;
     const requestId = (req.body as { requestId?: unknown })?.requestId;
     if (typeof requestId !== "string" || !/^[A-Za-z0-9-]{16,64}$/.test(requestId)) {
-      return void res.status(400).json({ error: "The send request is missing its id. Reopen the email dialog and try again." });
+      return void res.status(400).json({ error: "This email could not be sent safely. Close the email window, open it again and send." });
     }
     // A repeated submission (double click, network retry) returns the original send.
     const [existing] = await db.select({ id: bulkEmailsTable.id }).from(bulkEmailsTable)
@@ -190,7 +190,7 @@ router.post("/send", async (req, res) => {
     if (!resolved) return;
     const { source, list } = resolved;
     if (!list.recipients.length) {
-      return void res.status(400).json({ error: "None of the selected records has a valid email address." });
+      return void res.status(400).json({ error: "Nobody you selected has a valid email address on file. Add an email address to their record first." });
     }
 
     let bulkEmailId: number;
@@ -243,8 +243,7 @@ router.post("/send", async (req, res) => {
     void deliverBulkEmail(bulkEmailId);
     res.status(202).json(await bulkEmailSummary(bulkEmailId));
   } catch (err) {
-    req.log.error({ err }, "Failed to send bulk email");
-    res.status(500).json({ error: "Could not send the email." });
+    sendFailure(req, res, err, "The email could not be sent.");
   }
 });
 
@@ -259,11 +258,10 @@ router.get("/:id", async (req, res) => {
     if (!await requireAdmin(req, res)) return;
     const id = parseId(req.params.id);
     const summary = id ? await bulkEmailSummary(id) : null;
-    if (!summary) return void res.status(404).json({ error: "Email not found." });
+    if (!summary) return void res.status(404).json({ error: "This email is no longer on file. Close this window and start again." });
     res.json(summary);
   } catch (err) {
-    req.log.error({ err }, "Failed to load bulk email");
-    res.status(500).json({ error: "Could not load the email status." });
+    sendFailure(req, res, err, "The status of this email could not be loaded.");
   }
 });
 
@@ -274,7 +272,7 @@ router.post("/:id/retry", async (req, res) => {
     if (!admin) return;
     const id = parseId(req.params.id);
     const summary = id ? await bulkEmailSummary(id) : null;
-    if (!id || !summary) return void res.status(404).json({ error: "Email not found." });
+    if (!id || !summary) return void res.status(404).json({ error: "This email is no longer on file. Close this window and start again." });
     if (summary.status === "sending" || isDelivering(id)) {
       return void res.status(409).json({ error: "This email is still being sent. Wait for it to finish before retrying." });
     }
@@ -290,8 +288,7 @@ router.post("/:id/retry", async (req, res) => {
     void deliverBulkEmail(id);
     res.status(202).json(await bulkEmailSummary(id));
   } catch (err) {
-    req.log.error({ err }, "Failed to retry bulk email");
-    res.status(500).json({ error: "Could not retry the failed recipients." });
+    sendFailure(req, res, err, "The email could not be sent again.");
   }
 });
 

@@ -112,9 +112,10 @@ before(async () => {
 
   // Admin sign-in: password, then the emailed (logged) code.
   await q("DELETE FROM member_access_challenges WHERE phone_hash LIKE 'admin-login:%'");
+  const previousCode = latestAdminCode();
   const login = await admin("POST", "/api/auth/admin-login", { credential: ADMIN_EMAIL, secret: ADMIN_PASSWORD });
   assert.equal(login.status, 200, JSON.stringify(login.body));
-  await new Promise(r => setTimeout(r, 800));
+  for (let i = 0; i < 60 && latestAdminCode() === previousCode; i++) await new Promise(r => setTimeout(r, 100)); // the log is written shortly after
   const verify = await admin("POST", "/api/auth/admin-login/verify", { code: latestAdminCode() });
   assert.equal(verify.status, 200, JSON.stringify(verify.body));
 });

@@ -14,6 +14,7 @@ import {
   CheckCircle2, Bell, Plus, Loader2, X,
   TrendingUp, BarChart2, Trash2, UserCog, MessageSquare, Edit2,
 } from "lucide-react";
+import { showError, showOptionalLoadError } from "@/lib/errors";
 
 type Student       = { paymentStatus: string; amountDue: number; amountPaid: number };
 type InventoryItem = { id: number; name: string; category: string; currentStock: number; reorderLevel: number };
@@ -81,6 +82,9 @@ function PaymentMonthlyTooltip({ active, payload, label }: {
   );
 }
 
+// Each role sees part of the dashboard, so parts it may not load are skipped quietly.
+const failed = (what: string) => (err: unknown) => showOptionalLoadError(err, `${what} could not be loaded.`);
+
 export default function Dashboard() {
   const { user } = useAuth();
 
@@ -101,7 +105,7 @@ export default function Dashboard() {
   useEffect(() => {
     adminApi.dashboard.summary(summaryYear || undefined)
       .then(data => { setSummary(data); if (!summaryYear) setSummaryYear(data.year); })
-      .catch(() => {});
+      .catch(failed("The dashboard figures"));
   }, [summaryYear]);
 
   const [quickAddOpen,       setQuickAddOpen]      = useState(false);
@@ -124,18 +128,18 @@ export default function Dashboard() {
 
   useEffect(() => {
     Promise.all([
-      adminApi.students.list().then((d) => setStudents(d as Student[])).catch(() => {}),
-      adminApi.inventory.list().then((d) => setInventory(d as InventoryItem[])).catch(() => {}),
-      adminApi.events.list().then((d) => setEvents(d as AdminEvent[])).catch(() => {}),
-      adminApi.courses.list().then((d) => setCourses(d as AdminCourse[])).catch(() => {}),
-      adminApi.messaging.inbox().then((d) => setInboxMessages(d as InboxMessage[])).catch(() => {}),
-      adminApi.tasks.list().then((d) => setTasks(d as AdminTask[])).catch(() => {}),
+      adminApi.students.list().then((d) => setStudents(d as Student[])).catch(failed("The students")),
+      adminApi.inventory.list().then((d) => setInventory(d as InventoryItem[])).catch(failed("The inventory")),
+      adminApi.events.list().then((d) => setEvents(d as AdminEvent[])).catch(failed("The calendar events")),
+      adminApi.courses.list().then((d) => setCourses(d as AdminCourse[])).catch(failed("The courses")),
+      adminApi.messaging.inbox().then((d) => setInboxMessages(d as InboxMessage[])).catch(failed("The inbox")),
+      adminApi.tasks.list().then((d) => setTasks(d as AdminTask[])).catch(failed("The tasks")),
       adminApi.adminUsers.list()
         .then((d) => setAdmins(
           (d as AdminUser[]).filter((u) => u.role !== "teacher" && u.role !== "assistant" && u.status !== "inactive")
-        )).catch(() => {}),
-      adminApi.attendance.summary().then((d) => setAttSummary(d as AttendanceSummary[])).catch(() => {}),
-      adminApi.dashboard.stats().then((d) => setDashStats(d)).catch(() => {}),
+        )).catch(failed("The list of administrators")),
+      adminApi.attendance.summary().then((d) => setAttSummary(d as AttendanceSummary[])).catch(failed("The attendance summary")),
+      adminApi.dashboard.stats().then((d) => setDashStats(d)).catch(failed("The dashboard charts")),
     ]).finally(() => setLoading(false));
   }, []);
 
@@ -226,7 +230,7 @@ export default function Dashboard() {
       setTasks((prev) => [created as AdminTask, ...prev]);
       setQuickAddTitle(""); setQuickAddDue(""); setQuickAddPriority("Medium");
       setQuickAddAssigneeId("self"); setQuickAddOpen(false);
-    } catch { /* silent */ }
+    } catch (err) { showError(err, "The task could not be added."); }
     finally { setQuickAdding(false); }
   }
 
@@ -234,7 +238,7 @@ export default function Dashboard() {
     try {
       const updated = await adminApi.tasks.setStatus(task.id, task.status === "done" ? "todo" : "done");
       setTasks((prev) => prev.map((t) => t.id === task.id ? updated as AdminTask : t));
-    } catch { /* silent */ }
+    } catch (err) { showError(err, "The task's status could not be changed."); }
   }
 
   async function handleDelete(taskId: number) {
@@ -243,7 +247,7 @@ export default function Dashboard() {
       await adminApi.tasks.remove(taskId);
       setTasks((prev) => prev.filter((t) => t.id !== taskId));
       setDeleteConfirmId(null);
-    } catch { /* silent */ }
+    } catch (err) { showError(err, "The task could not be deleted."); }
     finally { setDeleting(false); }
   }
 
@@ -276,7 +280,7 @@ export default function Dashboard() {
       });
       setTasks((prev) => prev.map((t) => t.id === editingTask.id ? updated as AdminTask : t));
       setEditingTask(null);
-    } catch { /* silent */ }
+    } catch (err) { showError(err, "The task could not be saved."); }
     finally { setEditSaving(false); }
   }
 
@@ -291,7 +295,7 @@ export default function Dashboard() {
       });
       setTasks((prev) => prev.map((t) => t.id === task.id ? updated as AdminTask : t));
       setReassigningId(null);
-    } catch { /* silent */ }
+    } catch (err) { showError(err, "The task could not be reassigned."); }
     finally { setReassigning(false); }
   }
 

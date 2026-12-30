@@ -9,6 +9,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useAuth } from "../AuthContext";
 import { canAccess, type UserRole } from "../rbac";
+import { showError, showLoadError, showOptionalLoadError } from "@/lib/errors";
+import { toast } from "sonner";
 
 type AdminEvent = {
   id: number; title: string; description: string; date: string; time: string;
@@ -84,11 +86,11 @@ export default function CalendarAdmin() {
   useEffect(() => {
     Promise.all([
       adminApi.events.list(),
-      adminApi.tasks.list().catch(() => []),
+      adminApi.tasks.list().catch(err => { showOptionalLoadError(err, "The tasks could not be loaded."); return []; }),
     ]).then(([e, t]) => {
       setEvents(e as AdminEvent[]);
       setTasks(t as AdminTask[]);
-    }).finally(() => setLoading(false));
+    }).catch(err => showLoadError(err, "The calendar could not be loaded.")).finally(() => setLoading(false));
   }, []);
 
   function handleToggleTasks() {
@@ -133,7 +135,7 @@ export default function CalendarAdmin() {
       const updated = await adminApi.tasks.setStatus(taskId, newStatus);
       setTasks((prev) => prev.map((t) => t.id === taskId ? { ...t, ...(updated as AdminTask) } : t));
       setSelectedTask((prev) => prev?.id === taskId ? { ...prev, ...(updated as AdminTask) } : prev);
-    } catch { /* silent */ }
+    } catch (err) { showError(err, "The task's status could not be changed."); }
     finally { setUpdatingTask(false); }
   }
 
@@ -145,7 +147,8 @@ export default function CalendarAdmin() {
   }
 
   async function handleSave() {
-    if (!form.title.trim() || !form.date || !form.time) return;
+    const missing = !form.title.trim() ? "a title" : !form.date ? "a date" : !form.time ? "a time" : "";
+    if (missing) { toast.error(`Enter ${missing} for this event.`); return; }
     setSaving(true);
     try {
       if (editing) {
@@ -156,7 +159,7 @@ export default function CalendarAdmin() {
         setEvents((prev) => [...prev, created as AdminEvent]);
       }
       setShowModal(false);
-    } catch { /* silent */ }
+    } catch (err) { showError(err, "The event could not be saved."); }
     finally { setSaving(false); }
   }
 
@@ -165,7 +168,7 @@ export default function CalendarAdmin() {
       await adminApi.events.remove(id);
       setEvents((prev) => prev.filter((e) => e.id !== id));
       setDeleteConfirm(null);
-    } catch { /* silent */ }
+    } catch (err) { showError(err, "The event could not be deleted."); }
   }
 
   const groupedByMonth: Record<string, AdminEvent[]> = {};
@@ -559,7 +562,7 @@ export default function CalendarAdmin() {
             </div>
             <div className="p-6 border-t border-border flex justify-end gap-3">
               <Button variant="outline" onClick={() => setShowModal(false)} className="rounded-xl" disabled={saving}>Cancel</Button>
-              <Button onClick={handleSave} className="rounded-xl gap-2" disabled={!form.title.trim() || !form.date || !form.time || saving}>
+              <Button onClick={handleSave} className="rounded-xl gap-2" disabled={saving}>
                 {saving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 {editing ? "Save Changes" : "Add Event"}
               </Button>

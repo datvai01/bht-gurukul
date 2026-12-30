@@ -37,6 +37,7 @@ import {
   setMemberOtpSessionCookie,
 } from "../../lib/member-otp-session";
 import { clientAddress } from "../../lib/client-address";
+import { ADMIN_SIGN_IN, WRONG_ORIGIN, sendFailure, sendGone } from "../../lib/failure";
 
 const router: IRouter = Router();
 const ACCESS_CODE_TTL_MS = 5 * 60 * 1000;
@@ -161,11 +162,11 @@ async function authorizeMemberMutation(
   memberId: number,
 ): Promise<boolean> {
   if (!isSameOriginRequest(req)) {
-    res.status(403).json({ error: "A same-origin request is required." });
+    res.status(403).json({ error: WRONG_ORIGIN });
     return false;
   }
   if (await getVerifiedOfficeStaff(req) || await verifyPublicMemberAccess(req, memberId)) return true;
-  res.status(403).json({ error: "Verify member access before changing this member record." });
+  res.status(403).json({ error: "Your email verification has ended. Verify your email again to change these details.", code: "verify-again" });
   return false;
 }
 
@@ -174,7 +175,7 @@ async function requireOfficeStaff(
   res: Response,
 ): Promise<boolean> {
   if (await getVerifiedOfficeStaff(req)) return true;
-  res.status(403).json({ error: "A verified administrator session is required." });
+  res.status(403).json({ error: ADMIN_SIGN_IN });
   return false;
 }
 
@@ -354,8 +355,7 @@ router.get("/", async (req, res) => {
       },
     });
   } catch (err) {
-    req.log.error({ err }, "Members list failed");
-    res.status(500).json({ error: "Failed to fetch members" });
+    sendFailure(req, res, err, "The members could not be loaded.");
   }
 });
 
@@ -363,9 +363,9 @@ router.get("/", async (req, res) => {
 router.get("/:id", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    if (isNaN(id)) return res.status(400).json({ error: "Invalid member id" });
+    if (isNaN(id)) return res.status(400).json({ error: "This member could not be found. Refresh the page and open the member again." });
     if (!await getVerifiedOfficeStaff(req)) {
-      return res.status(403).json({ error: "A verified administrator session is required." });
+      return res.status(403).json({ error: ADMIN_SIGN_IN });
     }
 
     const [member] = await db
@@ -374,7 +374,7 @@ router.get("/:id", async (req, res) => {
       .where(eq(membersTable.id, id))
       .limit(1);
 
-    if (!member) return res.status(404).json({ error: "Member not found" });
+    if (!member) return sendGone(res, "member");
 
     const [students, feeRow] = await Promise.all([
       db.select({
@@ -414,8 +414,7 @@ router.get("/:id", async (req, res) => {
       feeUpdatedAt:            fee?.updatedAt ? fee.updatedAt.toISOString() : null,
     });
   } catch (err) {
-    req.log.error({ err }, "Member get failed");
-    res.status(500).json({ error: "Failed to fetch member" });
+    sendFailure(req, res, err, "The member's details could not be loaded.");
   }
 });
 
@@ -423,13 +422,23 @@ router.get("/:id", async (req, res) => {
 router.post("/access/request", (_req, res) => {
   clearPublicMemberAccessCookie(res);
   clearMemberOtpSessionCookie(res);
-  return res.status(410).json({ error: "Use the email verification flow." });
+  return res.status(410).json({ error: "This way of signing in is no longer used. Refresh the page and verify by email." });
 });
 router.post("/access/verify", (_req, res) => {
   clearPublicMemberAccessCookie(res);
   clearMemberOtpSessionCookie(res);
-  return res.status(410).json({ error: "Use the email verification flow." });
+  return res.status(410).json({ error: "This way of signing in is no longer used. Refresh the page and verify by email." });
 });
+
+/** For staff only: names the member who already has this phone number. */
+async function phoneTakenMessage(value: unknown): Promise<string> {
+  const phone = normalizeMemberPhone(value);
+  const [other] = phone ? await db.select({ name: membersTable.name, memberCode: membersTable.memberCode }).from(membersTable)
+    .where(sql`REGEXP_REPLACE(COALESCE(${membersTable.phone}, ''), '[^0-9]', '', 'g') = ${phone}`).limit(1) : [];
+  return other
+    ? `${other.name}${other.memberCode ? ` (${other.memberCode})` : ""} is already on file with this phone number. Open that member instead, or enter a different number.`
+    : "Another member already uses this phone number.";
+}
 
 const missingExistingMemberError = "We couldn't find a membership associated with this mobile number. Please check the number and try again. If you're a new member, select New Member to continue.";
 
@@ -461,11 +470,11 @@ async function resolveExistingMember(phone: string, identifier: unknown) {
 // Reveals only a masked address, never member details or the complete destination.
 router.post("/existing-email-hint", async (req, res) => {
   try {
-    if (!isSameOriginRequest(req)) return res.status(403).json({ error: "A same-origin request is required." });
+    if (!isSameOriginRequest(req)) return res.status(403).json({ error: WRONG_ORIGIN });
     const phone = normalizeMemberPhone(req.body?.phone);
     if (!phone) return res.status(400).json({ error: "Enter a valid mobile phone number." });
     const sessionSecret = process.env.SESSION_SECRET;
-    if (!sessionSecret) return res.status(503).json({ error: "Email verification is unavailable." });
+    if (!sessionSecret) return res.status(503).json({ error: "Verification codes cannot be sent right now. Please contact the temple office." });
     if (!await withinAddressLimit(req, "hint", HINT_ADDRESS_MAX_REQUESTS, sessionSecret)) {
       return res.status(429).json({ error: tooManyFromAddress });
     }
@@ -477,24 +486,23 @@ router.post("/existing-email-hint", async (req, res) => {
     }
     const match = await resolveExistingMember(phone, req.body?.identifier);
     if (match.kind === "missing") return res.status(404).json({ error: missingExistingMemberError });
-    if (match.kind === "ambiguous") return res.status(409).json({ error: "More than one membership uses this number. Enter the registered last name or Member ID to continue." });
+    if (match.kind === "ambiguous") return res.status(409).json({ error: "More than one membership uses this number. Enter the registered last name or Member ID to continue.", code: "identifier-needed" });
     if (match.kind === "no-email") return res.status(409).json({ error: "No email is available for this membership. Please contact the temple office to update it." });
     return res.json({ maskedEmail: maskMemberEmail(match.email) });
   } catch (err) {
-    req.log.error({ err }, "Existing member hint failed");
-    return res.status(500).json({ error: "Unable to check this mobile number." });
+    return sendFailure(req, res, err, "We could not check this mobile number.");
   }
 });
 
 router.post("/phone-verification/request", (_req, res) =>
-  res.status(410).json({ error: "Phone verification is no longer supported. Use email verification." }));
+  res.status(410).json({ error: "Verification by phone is no longer used. Refresh the page and verify by email." }));
 router.post("/phone-verification/verify", (_req, res) =>
-  res.status(410).json({ error: "Phone verification is no longer supported. Use email verification." }));
+  res.status(410).json({ error: "Verification by phone is no longer used. Refresh the page and verify by email." }));
 
 // POST /api/admin/members/email-verification/request
 router.post("/email-verification/request", async (req, res) => {
   try {
-    if (!isSameOriginRequest(req)) return res.status(403).json({ error: "A same-origin request is required." });
+    if (!isSameOriginRequest(req)) return res.status(403).json({ error: WRONG_ORIGIN });
     clearPublicMemberAccessCookie(res);
     const body = req.body as { phone?: unknown; email?: unknown; memberType?: unknown; identifier?: unknown };
     const phone = normalizeMemberPhone(body?.phone);
@@ -504,7 +512,7 @@ router.post("/email-verification/request", async (req, res) => {
     }
     const sessionSecret = process.env.SESSION_SECRET;
     if (!sessionSecret) {
-      return res.status(503).json({ error: "Email verification is unavailable. Please contact the temple office." });
+      return res.status(503).json({ error: "Verification codes cannot be sent right now. Please contact the temple office." });
     }
     if (!await withinAddressLimit(req, "code", OTP_ADDRESS_MAX_REQUESTS, sessionSecret)) {
       return res.status(429).json({ error: tooManyFromAddress });
@@ -600,19 +608,19 @@ router.post("/email-verification/request", async (req, res) => {
     if (challenge.kind === "delivery-failed") {
       clearMemberOtpSessionCookie(res);
       req.log.error("Member email verification delivery failed");
-      return res.status(503).json({ error: "Email verification is unavailable. Please contact the temple office." });
+      return res.status(503).json({ error: "Verification codes cannot be sent right now. Please contact the temple office." });
     }
     setMemberOtpSessionCookie(res, challenge.sessionToken, challenge.expiresAt);
     return res.json({ success: true, maskedEmail: maskMemberEmail(email) });
   } catch {
     req.log.error("Member email verification request failed");
-    return res.status(500).json({ error: "Unable to request email verification." });
+    return res.status(500).json({ error: "The verification code could not be sent because of a problem in our system. Please try again in a few minutes." });
   }
 });
 
 router.post("/email-verification/verify", async (req, res) => {
   try {
-    if (!isSameOriginRequest(req)) return res.status(403).json({ error: "A same-origin request is required." });
+    if (!isSameOriginRequest(req)) return res.status(403).json({ error: WRONG_ORIGIN });
     clearPublicMemberAccessCookie(res);
     const body = req.body as { phone?: unknown; email?: unknown; code?: unknown; memberType?: unknown; identifier?: unknown };
     const phone = normalizeMemberPhone(body?.phone);
@@ -626,7 +634,7 @@ router.post("/email-verification/verify", async (req, res) => {
     if (!email) return res.status(400).json({ error: "Enter a valid email address." });
     const candidate = typeof body.code === "string" ? body.code.trim() : "";
     const sessionSecret = process.env.SESSION_SECRET;
-    if (!sessionSecret) return res.status(503).json({ error: "Email verification is unavailable. Please contact the temple office." });
+    if (!sessionSecret) return res.status(503).json({ error: "Verification codes cannot be sent right now. Please contact the temple office." });
     const challengeKey = identityChallengeKey(phone, email, mode, sessionSecret);
     const verified = await db.transaction(async tx => {
       await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${challengeKey}))`);
@@ -679,7 +687,7 @@ router.post("/email-verification/verify", async (req, res) => {
     return res.json({ success: true, memberExists: mode === "existing" });
   } catch {
     req.log.error("Member email verification failed");
-    return res.status(500).json({ error: "Unable to verify email access." });
+    return res.status(500).json({ error: "The code could not be checked because of a problem in our system. Please try again in a few minutes." });
   }
 });
 
@@ -687,7 +695,7 @@ router.post("/email-verification/verify", async (req, res) => {
 router.post("/lookup", async (req, res) => {
   try {
     if (!isSameOriginRequest(req)) {
-      return res.status(403).json({ error: "A same-origin request is required." });
+      return res.status(403).json({ error: WRONG_ORIGIN });
     }
     const { phone } = req.body as { phone?: string };
     const digitsOnly = normalizeMemberPhone(phone);
@@ -696,11 +704,11 @@ router.post("/lookup", async (req, res) => {
     }
     const officeStaff = await getVerifiedOfficeStaff(req);
     if (!officeStaff && getVerifiedPublicPhone(req) !== digitsOnly) {
-      return res.status(403).json({ error: "Verify this phone number before looking up member details." });
+      return res.status(403).json({ error: "Verify your email first to see the membership details." });
     }
     const sessionSecret = process.env.SESSION_SECRET;
     if (!sessionSecret) {
-      return res.status(500).json({ error: "Member context signing is unavailable because server configuration is incomplete." });
+      return res.status(500).json({ error: "Members cannot be looked up right now because the website is not fully set up. Please contact the temple office." });
     }
 
     const identity = officeStaff ? null : getVerifiedPublicIdentity(req);
@@ -712,12 +720,12 @@ router.post("/lookup", async (req, res) => {
       .limit(2);
 
     if (matches.length > 1) {
-      return res.status(409).json({ error: "More than one member matches this phone number. Ask an administrator to resolve the duplicate records before continuing." });
+      return res.status(409).json({ error: "More than one member is on file with this phone number. An administrator needs to correct the duplicate member records before you can continue." });
     }
     const member = matches[0];
-    if (!member) return res.status(404).json({ error: "No member found with that phone number." });
+    if (!member) return res.status(404).json({ error: "No member is on file with this phone number. Check the number, or register as a new member.", code: "member-not-found" });
     if (!officeStaff && !await verifyPublicMemberAccess(req, member.id)) {
-      return res.status(403).json({ error: "Verify this member's current phone number before looking up details." });
+      return res.status(403).json({ error: "This phone number is no longer the one on the membership. Verify again with the current number.", code: "verify-again" });
     }
 
     // Also fetch membership fee status for the current calendar year
@@ -758,8 +766,7 @@ router.post("/lookup", async (req, res) => {
       memFeeDue:    memPayment ? parseFloat(memPayment.amountDue)  : 0,
     });
   } catch (err) {
-    req.log.error({ err }, "Member lookup failed");
-    res.status(500).json({ error: "Member lookup failed" });
+    sendFailure(req, res, err, "The member could not be looked up.");
   }
 });
 
@@ -777,7 +784,7 @@ async function phoneOwner(executor: Pick<typeof db, "select">, phone: string, ex
 router.post("/", async (req, res) => {
   try {
     if (!isSameOriginRequest(req)) {
-      return res.status(403).json({ error: "A same-origin request is required." });
+      return res.status(403).json({ error: WRONG_ORIGIN });
     }
     if (!await requireOfficeStaff(req, res)) return;
     const body = (req.body ?? {}) as MemberInput & { isExistingMember?: boolean; policyAgreed?: boolean };
@@ -815,10 +822,10 @@ router.post("/", async (req, res) => {
     res.status(201).json(member);
   } catch (err: unknown) {
     if ((err as { code?: string })?.code === "IDENTITY_COLLISION" || pgErrorInfo(err)?.code === "23505") {
-      return res.status(409).json({ error: "Another member already uses this phone number.", fields: { phone: "Another member already uses this phone number." } });
+      const taken = await phoneTakenMessage(req.body?.phone);
+      return res.status(409).json({ error: taken, fields: { phone: taken } });
     }
-    req.log.error({ err }, "Member creation failed");
-    res.status(500).json({ error: "Member creation failed" });
+    sendFailure(req, res, err, "The member could not be added.");
   }
 });
 
@@ -826,15 +833,15 @@ router.post("/", async (req, res) => {
 router.put("/:id", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    if (isNaN(id)) return res.status(400).json({ error: "Invalid member id" });
+    if (isNaN(id)) return res.status(400).json({ error: "This member could not be found. Refresh the page and open the member again." });
     if (!isSameOriginRequest(req)) {
-      return res.status(403).json({ error: "A same-origin request is required." });
+      return res.status(403).json({ error: WRONG_ORIGIN });
     }
     if (!await requireOfficeStaff(req, res)) return;
     const body = (req.body ?? {}) as MemberInput & { isExistingMember?: boolean; policyAgreed?: boolean };
     const { tiers } = await loadFeeContext();
     const [current] = await db.select().from(membersTable).where(eq(membersTable.id, id)).limit(1);
-    if (!current) return res.status(404).json({ error: "Member not found" });
+    if (!current) return sendGone(res, "member");
 
     const { values, errors } = checkMemberInput(body, { existing: current, tiers });
     if (Object.keys(errors).length) {
@@ -853,7 +860,7 @@ router.put("/:id", async (req, res) => {
         sql`${membersTable.phone} IS NOT DISTINCT FROM ${current.phone}`,
       ))
       .returning();
-    if (!member) return res.status(409).json({ error: "Member contact information changed. Reload the record and try again." });
+    if (!member) return res.status(409).json({ error: "Someone else changed this member while you were editing. Refresh the page and make your changes again." });
 
     const changed = Object.keys(values).filter(key => String(values[key as keyof typeof values] ?? "") !== String(current[key as keyof typeof current] ?? ""));
     if (changed.length) {
@@ -866,10 +873,10 @@ router.put("/:id", async (req, res) => {
     res.json(member);
   } catch (err: unknown) {
     if (pgErrorInfo(err)?.code === "23505") {
-      return res.status(409).json({ error: "Another member already uses this phone number.", fields: { phone: "Another member already uses this phone number." } });
+      const taken = await phoneTakenMessage(req.body?.phone);
+      return res.status(409).json({ error: taken, fields: { phone: taken } });
     }
-    req.log.error({ err }, "Member update failed");
-    res.status(500).json({ error: "Member update failed" });
+    sendFailure(req, res, err, "The member's details could not be saved.");
   }
 });
 
@@ -877,10 +884,10 @@ router.put("/:id", async (req, res) => {
 router.patch("/:id/validate", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    if (isNaN(id)) return res.status(400).json({ error: "Invalid member id" });
+    if (isNaN(id)) return res.status(400).json({ error: "This member could not be found. Refresh the page and open the member again." });
 
     if (!isSameOriginRequest(req)) {
-      return res.status(403).json({ error: "A same-origin request is required." });
+      return res.status(403).json({ error: WRONG_ORIGIN });
     }
     if (!await requireOfficeStaff(req, res)) return;
 
@@ -897,7 +904,7 @@ router.patch("/:id/validate", async (req, res) => {
     };
 
     if (!idCardTypeSeen?.trim()) {
-      return res.status(400).json({ error: "ID card type is required" });
+      return res.status(400).json({ error: "Choose the type of ID card you checked." });
     }
 
     const adminName = staffOf(req)?.name ?? "Admin";
@@ -908,7 +915,7 @@ router.patch("/:id/validate", async (req, res) => {
       .where(eq(membersTable.id, id))
       .limit(1);
 
-    if (!prev) return res.status(404).json({ error: "Member not found" });
+    if (!prev) return sendGone(res, "member");
 
     const [member] = await db
       .update(membersTable)
@@ -939,8 +946,7 @@ router.patch("/:id/validate", async (req, res) => {
 
     res.json(member);
   } catch (err) {
-    req.log.error({ err }, "Member validation failed");
-    res.status(500).json({ error: "Member validation failed" });
+    sendFailure(req, res, err, "The member could not be marked as verified.");
   }
 });
 
@@ -948,7 +954,7 @@ router.patch("/:id/validate", async (req, res) => {
 router.patch("/:id/renew", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    if (isNaN(id)) return res.status(400).json({ error: "Invalid member id" });
+    if (isNaN(id)) return res.status(400).json({ error: "This member could not be found. Refresh the page and open the member again." });
     if (!await authorizeMemberMutation(req, res, id)) return;
 
     const {
@@ -979,24 +985,28 @@ router.patch("/:id/renew", async (req, res) => {
 
     const [current] = await db.select({ tierId: membersTable.tierId, membershipYear: membersTable.membershipYear })
       .from(membersTable).where(eq(membersTable.id, id)).limit(1);
-    if (!current) return res.status(404).json({ error: "Member not found" });
+    if (!current) return sendGone(res, "member");
     if (current.membershipYear === LIFETIME_YEAR) {
       return res.status(400).json({ error: "A permanent membership never expires, so it does not need renewing." });
     }
     // The fee comes from the member's membership type in Settings.
     const configuredDue = annualFeeForMember(await loadFeeContext(), current.tierId);
     if (configuredDue === null && amountDue === undefined) {
-      return res.status(503).json({ error: "The annual membership fee is not configured. Please contact the administration." });
+      return res.status(503).json({ error: "The annual membership fee has not been set. An administrator can set it under Settings, Payments." });
     }
     const defaultDue = configuredDue ?? 0;
 
     const [member] = await db
       .update(membersTable)
-      .set({ createdAt: sql`NOW() AT TIME ZONE 'UTC'`, membershipYear: curYear })
+      .set({
+        // The year paid through makes the membership active; the date the member joined stays.
+        createdAt: sql`COALESCE(${membersTable.createdAt}, NOW() AT TIME ZONE 'UTC')`,
+        membershipYear: sql`GREATEST(COALESCE(${membersTable.membershipYear}, 0), ${curYear}::int)`,
+      })
       .where(eq(membersTable.id, id))
       .returning();
 
-    if (!member) return res.status(404).json({ error: "Member not found" });
+    if (!member) return sendGone(res, "member");
 
     const hasPaymentData = [amountPaid, amountDue, paymentStatus, paymentMethod, receiptId, notes, paymentDate]
       .some(v => v !== undefined);
@@ -1051,8 +1061,7 @@ router.patch("/:id/renew", async (req, res) => {
 
     res.json(member);
   } catch (err) {
-    req.log.error({ err }, "Member renew failed");
-    res.status(500).json({ error: "Member renewal failed" });
+    sendFailure(req, res, err, "The membership could not be renewed.");
   }
 });
 
@@ -1060,9 +1069,9 @@ router.patch("/:id/renew", async (req, res) => {
 router.get("/:id/membership-payment", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    if (isNaN(id)) return res.status(400).json({ error: "Invalid member id" });
+    if (isNaN(id)) return res.status(400).json({ error: "This member could not be found. Refresh the page and open the member again." });
     if (!await getVerifiedOfficeStaff(req) && !await verifyPublicMemberAccess(req, id)) {
-      return res.status(403).json({ error: "Verify member access before viewing membership payment details." });
+      return res.status(403).json({ error: "Your email verification has ended. Verify your email again to see these details.", code: "verify-again" });
     }
 
     const curYear = templeYear();
@@ -1074,8 +1083,7 @@ router.get("/:id/membership-payment", async (req, res) => {
 
     res.json(payment ?? null);
   } catch (err) {
-    req.log.error({ err }, "Membership payment fetch failed");
-    res.status(500).json({ error: "Failed to fetch membership payment" });
+    sendFailure(req, res, err, "The membership payment could not be loaded.");
   }
 });
 
@@ -1083,8 +1091,8 @@ router.get("/:id/membership-payment", async (req, res) => {
 router.post("/:id/membership-payment", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    if (isNaN(id)) return res.status(400).json({ error: "Invalid member id" });
-    if (!isSameOriginRequest(req)) return res.status(403).json({ error: "A same-origin request is required." });
+    if (isNaN(id)) return res.status(400).json({ error: "This member could not be found. Refresh the page and open the member again." });
+    if (!isSameOriginRequest(req)) return res.status(403).json({ error: WRONG_ORIGIN });
     if (!await requireOfficeStaff(req, res)) return;
 
     const {
@@ -1130,7 +1138,7 @@ router.post("/:id/membership-payment", async (req, res) => {
     };
     const [owner] = await db.select({ tierId: membersTable.tierId, pledgeAmount: membersTable.pledgeAmount })
       .from(membersTable).where(eq(membersTable.id, id)).limit(1);
-    if (!owner) return res.status(404).json({ error: "Member not found" });
+    if (!owner) return sendGone(res, "member");
     const due = amountDue ?? suggestedFeeForMember(await loadFeeContext(), owner);
     if (due === null) return res.status(400).json({ error: "Enter the amount due: no fee is set for this membership type in Settings." });
     const adminName = staffOf(req)?.name ?? "Admin";
@@ -1182,8 +1190,7 @@ router.post("/:id/membership-payment", async (req, res) => {
 
     res.json(payment);
   } catch (err) {
-    req.log.error({ err }, "Membership payment upsert failed");
-    res.status(500).json({ error: "Failed to save membership payment" });
+    sendFailure(req, res, err, "The membership payment could not be saved.");
   }
 });
 
@@ -1191,7 +1198,7 @@ router.post("/:id/membership-payment", async (req, res) => {
 router.patch("/:id", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    if (isNaN(id)) return res.status(400).json({ error: "Invalid member id" });
+    if (isNaN(id)) return res.status(400).json({ error: "This member could not be found. Refresh the page and open the member again." });
     if (!await authorizeMemberMutation(req, res, id)) return;
     const { policyAgreed, membershipYear, address } = req.body as { policyAgreed?: boolean; membershipYear?: number; address?: string };
     const officeStaff = await getVerifiedOfficeStaff(req);
@@ -1200,7 +1207,7 @@ router.patch("/:id", async (req, res) => {
     }
     const identity = officeStaff ? null : getVerifiedPublicIdentity(req);
     if (!officeStaff && !identity) {
-      return res.status(403).json({ error: "Verify member access before changing this member record." });
+      return res.status(403).json({ error: "Your email verification has ended. Verify your email again to change these details.", code: "verify-again" });
     }
 
     const updateData: Record<string, unknown> = {};
@@ -1211,7 +1218,7 @@ router.patch("/:id", async (req, res) => {
       Object.assign(updateData, addressColumns(address), { address: address.trim() });
     }
     if (Object.keys(updateData).length === 0) {
-      return res.status(400).json({ error: "Provide a member field to update." });
+      return res.status(400).json({ error: "Nothing was changed. Edit at least one detail before saving." });
     }
 
     const [member] = await db
@@ -1226,11 +1233,10 @@ router.patch("/:id", async (req, res) => {
       ))
       .returning();
 
-    if (!member) return res.status(409).json({ error: "Member access changed. Reload and verify again." });
+    if (!member) return res.status(409).json({ error: "The membership details changed while you were working. Refresh the page and verify your email again." });
     res.json(member);
   } catch (err) {
-    req.log.error({ err }, "Member patch failed");
-    res.status(500).json({ error: "Member update failed" });
+    sendFailure(req, res, err, "The member's details could not be saved.");
   }
 });
 
@@ -1238,10 +1244,10 @@ router.patch("/:id", async (req, res) => {
 router.get("/:id/students", async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    if (isNaN(id)) return res.status(400).json({ error: "Invalid member id" });
+    if (isNaN(id)) return res.status(400).json({ error: "This member could not be found. Refresh the page and open the member again." });
     const officeStaff = await getVerifiedOfficeStaff(req);
     if (!officeStaff && !await verifyPublicMemberAccess(req, id)) {
-      return res.status(403).json({ error: "Verify member access before viewing linked students." });
+      return res.status(403).json({ error: "Your email verification has ended. Verify your email again to see your students.", code: "verify-again" });
     }
 
     const students = await db
@@ -1271,8 +1277,7 @@ router.get("/:id/students", async (req, res) => {
 
     res.json(students);
   } catch (err) {
-    req.log.error({ err }, "Member students lookup failed");
-    res.status(500).json({ error: "Failed to fetch students for member" });
+    sendFailure(req, res, err, "This member's students could not be loaded.");
   }
 });
 

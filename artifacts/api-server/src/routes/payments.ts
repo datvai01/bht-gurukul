@@ -12,6 +12,7 @@ import { getVerifiedOfficeStaff } from "../lib/admin-session";
 import { verifyPublicMemberAccess } from "../lib/public-member-access";
 import { templeDate } from "../lib/membership";
 import { extendMembershipThrough, registrationBalance } from "../lib/registration-balance";
+import { failureBody, sendFailure } from "../lib/failure";
 
 const router = Router();
 
@@ -37,13 +38,13 @@ router.post("/create-intent", async (req, res) => {
       description: string;
     };
     if (!studentCode || typeof studentCode !== "string") {
-      res.status(400).json({ error: "studentCode is required." });
+      res.status(400).json({ error: "The student could not be identified. Refresh the page and try again." });
       return;
     }
     const balance = await registrationBalance(db, studentCode);
     // The same answer for an unknown student and someone else's, so student IDs cannot be probed.
     if (!balance || (!await getVerifiedOfficeStaff(req) && !await verifyPublicMemberAccess(req, balance.memberId))) {
-      res.status(404).json({ error: "Registration not found." });
+      res.status(404).json({ error: "We could not find this registration. Refresh the page and try again." });
       return;
     }
     if (!balance.onlinePaymentEligible) {
@@ -62,7 +63,7 @@ router.post("/create-intent", async (req, res) => {
     const secretKey = await getSetting("stripe_secret_key");
     if (!secretKey || secretKey.startsWith("sk_test_placeholder") || secretKey === "") {
       res.status(503).json({
-        error: "Payment gateway is not yet configured. Please contact the Gurukul office to complete payment.",
+        error: "Online payment is not available yet. Please contact the Gurukul office to pay.",
         notConfigured: true,
       });
       return;
@@ -78,10 +79,7 @@ router.post("/create-intent", async (req, res) => {
 
     res.json({ clientSecret: paymentIntent.client_secret, amount: balance.total });
   } catch (err: unknown) {
-    console.error("Stripe create-intent error:", err);
-    res.status(500).json({
-      error: err instanceof Error ? err.message : "Failed to initiate payment. Please try again.",
-    });
+    sendFailure(req, res, err, "The online payment could not be started, and nothing was charged.");
   }
 });
 
@@ -103,13 +101,13 @@ router.post("/record-membership", async (req, res) => {
     };
 
     if (!studentCode || typeof studentCode !== "string") {
-      res.status(400).json({ error: "studentCode is required" });
+      res.status(400).json({ error: "The student could not be identified. Refresh the page and try again." });
       return;
     }
 
     // paymentIntentId is mandatory — no upsert without Stripe proof
     if (!paymentIntentId || typeof paymentIntentId !== "string") {
-      res.status(400).json({ error: "paymentIntentId is required to record a membership payment" });
+      res.status(400).json({ error: "The payment could not be identified, so it was not recorded. Please contact the Gurukul office." });
       return;
     }
 
@@ -117,7 +115,7 @@ router.post("/record-membership", async (req, res) => {
     const secretKey = await getSetting("stripe_secret_key");
     if (!secretKey || secretKey.startsWith("sk_test_placeholder") || secretKey === "") {
       res.status(503).json({
-        error: "Payment gateway is not configured — please contact the Gurukul office to record your payment.",
+        error: "Online payment is not available yet. Please contact the Gurukul office to record your payment.",
         notConfigured: true,
       });
       return;
@@ -129,14 +127,14 @@ router.post("/record-membership", async (req, res) => {
 
     // 1. Confirm payment succeeded
     if (intent.status !== "succeeded") {
-      res.status(400).json({ error: "Payment has not succeeded — cannot record as paid." });
+      res.status(400).json({ error: "The card payment did not go through, so nothing was recorded as paid." });
       return;
     }
 
     // 2. Bind intent to this specific student — prevent cross-student replay
     const metaCode = (intent.metadata as Record<string, string>).studentCode ?? "";
     if (metaCode !== studentCode) {
-      res.status(403).json({ error: "PaymentIntent does not belong to this student." });
+      res.status(403).json({ error: "This payment was made for a different student. Please contact the Gurukul office." });
       return;
     }
 
@@ -191,14 +189,15 @@ router.post("/record-membership", async (req, res) => {
       return { applied, remaining, duplicate: false };
     });
     if (!result) {
-      res.status(404).json({ error: "Registration not found" });
+      res.status(404).json({ error: "We could not find this registration. Please contact the Gurukul office." });
       return;
     }
     const status = result.remaining > 0 ? "Pending" : "Paid";
     res.json({ success: true, status, amountPaid: result.applied, duplicate: result.duplicate });
   } catch (err: unknown) {
-    console.error("record-membership error:", err);
-    res.status(500).json({ error: "Failed to record membership payment" });
+    const { status, ...body } = failureBody(req, err, "Your payment could not be recorded on your registration.",
+      "Your card may already have been charged, so do not pay again. Please contact the Gurukul office.");
+    res.status(status).json(body);
   }
 });
 

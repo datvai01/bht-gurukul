@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { Bold, Italic, Underline, List, ListOrdered, Link2, RemoveFormatting } from "lucide-react";
+import { toast } from "sonner";
 
 // Basic formatting editor for emails. The server sanitizes the HTML before anything is sent,
 // so this only needs to offer the formats the server keeps (bold, italic, underline, lists, links).
@@ -44,7 +45,7 @@ export function RichTextEditor({ value, onChange, placeholder, invalid, id }: Pr
     const url = window.prompt("Link address (https://… or mailto:…)", "https://");
     if (!url) return;
     if (!/^(https?:\/\/|mailto:)\S+$/i.test(url.trim())) {
-      window.alert("Enter a link that starts with https://, http:// or mailto:");
+      toast.error("Enter a link that starts with https://, http:// or mailto:");
       return;
     }
     run("createLink", url.trim());

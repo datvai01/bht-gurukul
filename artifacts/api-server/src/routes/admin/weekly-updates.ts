@@ -8,6 +8,8 @@ import {
 } from "@workspace/db/schema";
 import { eq, desc } from "drizzle-orm";
 import { levelScope, staffKey, staffOf } from "../../lib/staff-session";
+import { sendFailure, sendGone } from "../../lib/failure";
+import { missingValue } from "../../lib/required";
 
 const router: IRouter = Router();
 
@@ -50,7 +52,7 @@ function mapUpdate(u: typeof weeklyUpdatesTable.$inferSelect) {
 /** Staff other than admins change only the updates they wrote. Answers 404 or 403 when not allowed. */
 async function loadOwnUpdate(req: Request, res: Response) {
   const [existing] = await db.select().from(weeklyUpdatesTable).where(eq(weeklyUpdatesTable.id, Number(req.params.id)));
-  if (!existing) { res.status(404).json({ error: "Not found" }); return null; }
+  if (!existing) { sendGone(res, "class update"); return null; }
   const staff = staffOf(req)!;
   if (!staff.isAdmin && existing.createdBy?.toLowerCase() !== staffKey(staff)) {
     res.status(403).json({ error: "You can change only the updates you wrote." });
@@ -73,7 +75,7 @@ async function mayPostTo(req: Request, res: Response): Promise<boolean> {
       .where(eq(courseSectionsTable.id, Number(sectionId)));
     allowed = section?.levelId === Number(levelId);
   }
-  if (!allowed) res.status(403).json({ error: "You can post updates only for classes assigned to you." });
+  if (!allowed) res.status(403).json({ error: "You can post updates only for classes assigned to you. Choose one of your own classes." });
   return allowed;
 }
 
@@ -93,8 +95,7 @@ router.get("/", async (req, res) => {
 
     res.json(rows.map(mapUpdate));
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch weekly updates");
-    res.status(500).json({ error: "Failed to fetch weekly updates" });
+    sendFailure(req, res, err, "The class updates could not be loaded.");
   }
 });
 
@@ -120,8 +121,7 @@ router.get("/form-meta", async (req, res) => {
       sections: filteredSections.map((s) => ({ id: s.id, levelId: s.courseLevelId, name: s.sectionName })),
     });
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch form meta");
-    res.status(500).json({ error: "Failed to fetch form meta" });
+    sendFailure(req, res, err, "The courses, levels and sections could not be loaded.");
   }
 });
 
@@ -129,6 +129,8 @@ router.get("/form-meta", async (req, res) => {
 router.post("/", async (req, res) => {
   try {
     const staff = staffOf(req)!;
+    const missing = missingValue(req.body, { title: "a title", content: "the class update", weekStart: "the week start date", weekEnd: "the week end date" });
+    if (missing) return res.status(400).json({ error: missing });
     if (!await mayPostTo(req, res)) return;
     const {
       courseId, courseName, levelId, levelName, sectionId, sectionName,
@@ -164,8 +166,7 @@ router.post("/", async (req, res) => {
 
     res.json(mapUpdate(item));
   } catch (err) {
-    req.log.error({ err }, "Failed to create weekly update");
-    res.status(500).json({ error: "Failed to create weekly update" });
+    sendFailure(req, res, err, "The class update could not be saved.");
   }
 });
 
@@ -214,8 +215,7 @@ router.put("/:id", async (req, res) => {
 
     res.json(mapUpdate(item));
   } catch (err) {
-    req.log.error({ err }, "Failed to update weekly update");
-    res.status(500).json({ error: "Failed to update weekly update" });
+    sendFailure(req, res, err, "The class update could not be saved.");
   }
 });
 
@@ -229,11 +229,10 @@ router.patch("/:id/publish", async (req, res) => {
       .set({ status: "Published", publishedAt: new Date(), updatedAt: new Date() })
       .where(eq(weeklyUpdatesTable.id, id))
       .returning();
-    if (!item) return res.status(404).json({ error: "Not found" });
+    if (!item) return sendGone(res, "class update");
     res.json(mapUpdate(item));
   } catch (err) {
-    req.log.error({ err }, "Failed to publish weekly update");
-    res.status(500).json({ error: "Failed to publish" });
+    sendFailure(req, res, err, "The class update could not be published.");
   }
 });
 
@@ -245,8 +244,7 @@ router.delete("/:id", async (req, res) => {
     await db.delete(weeklyUpdatesTable).where(eq(weeklyUpdatesTable.id, id));
     res.json({ success: true });
   } catch (err) {
-    req.log.error({ err }, "Failed to delete weekly update");
-    res.status(500).json({ error: "Failed to delete" });
+    sendFailure(req, res, err, "The class update could not be deleted.");
   }
 });
 

@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { adminApi, type MembershipFeeSettings, type MembershipType } from "@/lib/adminApi";
+import { errorMessage } from "@/lib/errors";
 
 // Settings → Payments: the temple's membership types and fees, and which fee new members pay.
 
@@ -12,7 +13,6 @@ type Draft = { id: number | null; name: string; category: "annual" | "lifetime";
 
 const NEW_TYPE: Draft = { id: null, name: "", category: "annual", fee: "", years: "", isActive: true };
 const money = (fee: number | null) => fee === null ? "Not set" : `$${fee.toLocaleString("en-US", { minimumFractionDigits: fee % 1 ? 2 : 0 })}`;
-const errorText = (err: unknown, fallback: string) => err instanceof Error ? err.message : fallback;
 
 export function MembershipFeesCard() {
   const [settings, setSettings] = useState<MembershipFeeSettings | null>(null);
@@ -30,7 +30,7 @@ export function MembershipFeesCard() {
     setFixedFee(next.fixedFee === null ? "" : String(next.fixedFee));
   }
   useEffect(() => {
-    adminApi.membershipFees.get().then(apply).catch(err => setError(errorText(err, "Could not load membership types.")));
+    adminApi.membershipFees.get().then(apply).catch(err => setError(errorMessage(err, "The membership types could not be loaded.")));
   }, []);
 
   function edit(type: MembershipType) {
@@ -54,7 +54,7 @@ export function MembershipFeesCard() {
       toast.success("Membership type saved");
       setDraft(null);
     } catch (err) {
-      setError(errorText(err, "Could not save the membership type."));
+      setError(errorMessage(err, "The membership type could not be saved."));
     } finally {
       setSaving(false);
     }
@@ -66,19 +66,19 @@ export function MembershipFeesCard() {
     try {
       apply(await adminApi.membershipFees.remove(type.id));
     } catch (err) {
-      setError(errorText(err, "Could not delete the membership type."));
+      setError(errorMessage(err, "The membership type could not be deleted."));
     }
   }
 
   async function saveRegistration() {
+    if (choice === "fixed" && !fixedFee.trim()) { setRegistrationError("Enter the annual fee for new members."); return; }
     setSavingRegistration(true);
     setRegistrationError("");
     try {
-      if (choice === "fixed" && !fixedFee.trim()) throw new Error("Enter the annual fee for new members.");
       apply(await adminApi.membershipFees.setRegistration(choice === "fixed" ? { tierId: null, fixedFee: Number(fixedFee) } : { tierId: Number(choice) }));
       toast.success("New member fee saved");
     } catch (err) {
-      setRegistrationError(errorText(err, "Could not save the new member fee."));
+      setRegistrationError(errorMessage(err, "The new member fee could not be saved."));
     } finally {
       setSavingRegistration(false);
     }

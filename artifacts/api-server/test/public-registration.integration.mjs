@@ -370,7 +370,7 @@ test("new member can verify, then safely fail every invalid registration without
 
   const validBody = () => ({
     firstName: "Nikhil",
-    lastName: `Newchild${TAG}`,
+    lastName: `Newchild${NAME_SUFFIX}`,
     dob: "2016-05-10",
     grade: "5th",
     newMember: { firstName: "Nina", lastName: `Newparent${NAME_SUFFIX}`, email: newEmail, phone: newPhone, employer: "Acme" },
@@ -423,7 +423,7 @@ test("new member can verify, then safely fail every invalid registration without
   assert.equal(count.c, 0);
 
   fixtures.newClient = c;
-  fixtures.newIdentity = { phone: newPhone, email: newEmail, suffix: "Newparent" + NAME_SUFFIX, employer: "Acme", dob: "2016-05-10", childFirst: "Nikhil", childLast: `Newchild${TAG}`, grade: "5th" };
+  fixtures.newIdentity = { phone: newPhone, email: newEmail, suffix: "Newparent" + NAME_SUFFIX, employer: "Acme", dob: "2016-05-10", childFirst: "Nikhil", childLast: `Newchild${NAME_SUFFIX}`, grade: "5th" };
 });
 
 test("new member registration succeeds end to end and creates all fee rows", async () => {
@@ -559,11 +559,11 @@ test("lookup after registration returns the new member and context token; duplic
   assert.equal(dup.body.currentRegistration.subjects[0].courseLevelId, fixtures.courses.A.levelId);
   const noMatch = await c("POST", "/api/admin/students/check-duplicate", { memberId: fixtures.newMember.id, firstName: identity.childFirst, lastName: identity.childLast, dob: "2012-01-01" });
   assert.equal(noMatch.status, 200);
-  assert.deepEqual(noMatch.body, { student: null, currentRegistration: null });
+  assert.deepEqual(noMatch.body, { student: null, currentRegistration: null, possibleDuplicate: null });
 
   const existingChildBody = (overrides = {}) => ({
     firstName: "Sibling",
-    lastName: `Newchild${TAG}`,
+    lastName: `Newchild${NAME_SUFFIX}`,
     dob: "2018-03-04",
     grade: "3rd",
     memberId: fixtures.newMember.id,
@@ -622,7 +622,7 @@ test("existing validated member registers with context token; admin bypasses the
   const address = ADDRESS;
   const validBody = (overrides = {}) => ({
     firstName: "Existing",
-    lastName: `Student${TAG}`,
+    lastName: `Student${NAME_SUFFIX}`,
     dob: "2015-06-15",
     grade: "6th",
     memberId: member.id,
@@ -1067,6 +1067,180 @@ test("admin subjects replacement requires a reason, uses snapshots, and reuses w
   const detail = JSON.parse(audit[0].new_value);
   assert.equal(detail.reason, `Replace ${TAG}`);
   assert.equal(audit[0].action_type, "Edit");
+});
+
+test("subjects cannot be added to a student who is not registered for the current year", async () => {
+  const code = `${TAG}-lastyear`;
+  const studentId = await id(
+    "INSERT INTO students (student_code, name, member_id, primary_member_role, dob, curriculum_year) VALUES ($1, 'Last Year Child', $2, 'mother', '2016-03-03', '2026-2027')",
+    [code, fixtures.members.exist.id]);
+  await q("INSERT INTO student_registrations (student_id, curriculum_year, registered_at, date_provenance) VALUES ($1, '2026-2027', '2026-08-20', 'recorded')", [studentId]);
+  const add = () => admin("PATCH", `/api/admin/students/${code}/subjects`, {
+    subjects: [{ courseLevelId: fixtures.courses.A.levelId, sectionId: null }], expectedEnrollments: [], reason: "Add a subject",
+  });
+  const listed = async studentCode => (await admin("GET", "/api/admin/students")).body.find(s => s.id === studentCode);
+
+  for (const profileYear of ["2026-2027", "2027-2028"]) {
+    await q("UPDATE students SET curriculum_year = $2 WHERE id = $1", [studentId, profileYear]);
+    const refused = await add();
+    assert.equal(refused.status, 409, JSON.stringify(refused.body));
+    assert.match(refused.body.error, /not registered for 2027-2028/);
+  }
+  assert.deepEqual(await q("SELECT id FROM enrollments WHERE student_id = $1", [studentId]), []);
+  assert.equal((await listed(code)).registeredThisYear, false);
+  assert.equal((await listed(code)).registrationYear, "2027-2028");
+  assert.equal((await listed(fixtures.newMember.studentCode)).registeredThisYear, true);
+
+  // Once registered for the year, a subject can be added and is listed.
+  await q("INSERT INTO student_registrations (student_id, curriculum_year, registered_at, date_provenance) VALUES ($1, '2027-2028', '2026-12-01', 'recorded')", [studentId]);
+  assert.equal((await add()).status, 200);
+  assert.equal((await listed(code)).courseLevelId, fixtures.courses.A.levelId);
+});
+
+// ── Registration rules: duplicates, class size, returning students, level changes ─────────────
+
+// Signs a new member fixture in and returns a function that registers a child for them.
+async function familyFor(key, extra) {
+  const member = await createMember(key, `${key} Parent`, extra);
+  const c = client();
+  const body = { phone: member.phone, memberType: "existing" };
+  assert.equal((await verifyMember(c, body, (await requestMemberCode(c, body)).code)).status, 200);
+  const lookup = await c("POST", "/api/admin/members/lookup", { phone: member.phone });
+  assert.equal(lookup.status, 200, JSON.stringify(lookup.body));
+  const register = (overrides = {}, call = c) => call("POST", "/api/admin/students", {
+    firstName: "Rule", lastName: `Child${key}${NAME_SUFFIX}`, dob: "2015-05-05", grade: "6th",
+    memberId: member.id, memberContextToken: lookup.body.memberContextToken, primaryMemberRole: "mother",
+    address: ADDRESS, policyAccepted: true,
+    enrollments: [{ courseLevelId: fixtures.courses.G.levelId, sectionId: null }], ...overrides,
+  });
+  return { member, c, register };
+}
+
+test("student and parent details are checked on the server", async () => {
+  const { register } = await familyFor("checks");
+  for (const overrides of [
+    { firstName: "Asha2" }, { firstName: "@@@" }, { firstName: "<b>Asha</b>" }, { firstName: "Asha😀" }, { firstName: 12345 },
+    { lastName: "A".repeat(3000) }, { grade: "" }, { grade: "99th" }, { fatherName: "<i>X</i>" }, { fatherPhone: "123" }, { fatherEmail: "nope" },
+  ]) {
+    const refused = await register(overrides);
+    assert.equal(refused.status, 400, `${JSON.stringify(overrides).slice(0, 60)} → ${refused.status}`);
+  }
+  // An India mobile is fine for the other parent, and the enrollment date is always today.
+  const saved = await register({
+    firstName: "José", fatherName: "Ravi O'Neil", fatherPhone: "+91 98123 45670", fatherEmail: "Ravi@Example.com",
+    enrollments: [{ courseLevelId: fixtures.courses.G.levelId, sectionId: null, enrollDate: "1990-01-01" }],
+  });
+  assert.equal(saved.status, 201, JSON.stringify(saved.body));
+  const [row] = await q("SELECT s.father_phone, s.father_email, e.enroll_date FROM students s JOIN enrollments e ON e.student_id = s.id WHERE s.id = $1", [saved.body.studentId]);
+  assert.deepEqual([row.father_phone, row.father_email], ["919812345670", "ravi@example.com"]);
+  assert.ok(row.enroll_date.startsWith("20") && row.enroll_date > "2026");
+});
+
+test("a child already on file under another member is stopped and reported to staff", async () => {
+  const mother = await familyFor("dupmother");
+  const father = await familyFor("dupfather");
+  const child = { firstName: "Same", lastName: `Kid${NAME_SUFFIX}`, dob: "2014-09-09" };
+  const first = await mother.register(child);
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  const again = { ...child, firstName: "  SAME " };
+  const check = await father.c("POST", "/api/admin/students/check-duplicate", { memberId: father.member.id, ...again });
+  assert.equal(check.status, 200);
+  assert.match(check.body.possibleDuplicate, /already on file/);
+  const refused = await father.register({ ...again, primaryMemberRole: "father" });
+  assert.deepEqual([refused.status, refused.body.code], [409, "possible-duplicate"]);
+  // The parent is not told whose membership it is; staff are, once.
+  for (const text of [check.body.possibleDuplicate, refused.body.error]) assert.doesNotMatch(text, new RegExp(`dupmother|${first.body.studentCode}`));
+  const tasks = await q("SELECT description FROM admin_tasks WHERE title = $1", [`Possible duplicate student: ${first.body.studentCode}`]);
+  assert.equal(tasks.length, 1);
+  assert.match(tasks[0].description, /dupmother/);
+  await q("DELETE FROM admin_tasks WHERE title = $1", [`Possible duplicate student: ${first.body.studentCode}`]);
+  // A parent cannot confirm it is a different child; staff can.
+  assert.equal((await father.register({ ...again, primaryMemberRole: "father", allowPossibleDuplicate: true })).status, 409);
+  const staff = await father.register({ ...again, primaryMemberRole: "father" }, admin);
+  assert.equal(staff.status, 409);
+  assert.match(staff.body.error, new RegExp(first.body.studentCode));
+  assert.equal((await father.register({ ...again, primaryMemberRole: "father", allowPossibleDuplicate: true }, admin)).status, 201);
+});
+
+test("a full level is closed to parents and staff, even when two families submit together", async () => {
+  const course = await createCourse("full", { name: "Course Full", fee: 20, levels: 2 });
+  await q("UPDATE course_sections SET capacity = 1 WHERE id = $1", [course.sectionA]);
+  await q("UPDATE course_sections SET status = 'Inactive' WHERE id = $1", [course.sectionB]);
+  const [one, two] = [await familyFor("fullone"), await familyFor("fulltwo")];
+  const pick = levelId => ({ enrollments: [{ courseLevelId: levelId, sectionId: null }] });
+  const results = await Promise.all([one.register(pick(course.levelId)), two.register(pick(course.levelId))]);
+  assert.deepEqual(results.map(r => r.status).sort(), [201, 409]);
+  assert.match(results.find(r => r.status === 409).body.error, /is full \(1 of 1/);
+  const meta = (await admin("GET", "/api/admin/students/meta")).body.courses.find(c => c.id === course.courseId);
+  assert.deepEqual(meta.levels.map(l => l.full), [true, false]);
+
+  const loser = results[0].status === 201 ? two : one;
+  const other = await loser.register(pick(course.level2));
+  assert.equal(other.status, 201, JSON.stringify(other.body));
+  const [row] = await q("SELECT id FROM enrollments WHERE student_id = $1", [other.body.studentId]);
+  const move = await admin("PATCH", `/api/admin/students/${other.body.studentCode}/subjects`, {
+    subjects: [{ courseLevelId: course.levelId, sectionId: null }],
+    expectedEnrollments: [{ enrollmentId: row.id, courseLevelId: course.level2, sectionId: null }], reason: "Move",
+  });
+  assert.equal(move.status, 409);
+});
+
+test("a course payment follows the student to another level, and one course must remain", async () => {
+  const { register, member } = await familyFor("moves");
+  const { levelId, level2 } = fixtures.courses.A;
+  const joined = await register({ enrollments: [{ courseLevelId: levelId, sectionId: null }] });
+  assert.equal(joined.status, 201, JSON.stringify(joined.body));
+  await q("UPDATE payments SET amount_paid = amount_due, payment_status = 'Paid' WHERE enrollment_id IN (SELECT id FROM enrollments WHERE student_id = $1)", [joined.body.studentId]);
+  const current = async () => (await q("SELECT id, course_level_id FROM enrollments WHERE student_id = $1 AND status = 'Enrolled'", [joined.body.studentId]))
+    .map(row => ({ enrollmentId: row.id, courseLevelId: row.course_level_id, sectionId: null }));
+  const code = joined.body.studentCode;
+  const bySubjects = async levels => admin("PATCH", `/api/admin/students/${code}/subjects`, {
+    subjects: levels.map(id => ({ courseLevelId: id, sectionId: null })), expectedEnrollments: await current(), reason: "Level change",
+  });
+  const byRegistration = async levels => admin("PATCH", `/api/admin/students/${code}/current-registration`, {
+    memberId: member.id, mode: "change", subjects: levels.map(id => ({ courseLevelId: id, sectionId: null })), expectedEnrollments: await current(),
+  });
+  const payments = () => q("SELECT p.payment_status, e.course_level_id, e.status FROM payments p JOIN enrollments e ON e.id = p.enrollment_id WHERE e.student_id = $1", [joined.body.studentId]);
+  // Level 1 → 2 → 1 → 2 with both staff screens: always the one paid course fee.
+  for (const [change, level] of [[bySubjects, level2], [bySubjects, levelId], [byRegistration, level2]]) {
+    const moved = await change([level]);
+    assert.equal(moved.status, 200, JSON.stringify(moved.body));
+    assert.deepEqual(await payments(), [{ payment_status: "Paid", course_level_id: level, status: "Enrolled" }]);
+  }
+  for (const change of [bySubjects, byRegistration]) {
+    const emptied = await change([]);
+    assert.equal(emptied.status, 400);
+    assert.match(emptied.body.error, /at least one course/);
+  }
+  assert.equal((await current()).length, 1);
+});
+
+test("a returning student is updated, made active and not charged as new", async () => {
+  const { register, member } = await familyFor("returns");
+  const lastName = `Return${NAME_SUFFIX}`;
+  const studentId = await id(
+    `INSERT INTO students (student_code, name, member_id, primary_member_role, dob, is_new_student, is_active, father_name, father_phone, father_email)
+     VALUES ($1, $2, $3, 'mother', '2015-05-05', false, false, 'Ravi Old', '6145550100', 'old@example.com')`,
+    [`${TAG}-returns`, `Rule ${lastName}`, member.id]);
+  // A subject left over from before registrations were recorded.
+  const leftover = await id("INSERT INTO enrollments (student_id, course_level_id, status, enroll_date) VALUES ($1, $2, 'Enrolled', '2026-01-01')", [studentId, fixtures.courses.B.levelId]);
+  const result = await register({ lastName, fatherPhone: "(614) 555-0199", volunteerParent: true, volunteerArea: "Kitchen" });
+  assert.equal(result.status, 201, JSON.stringify(result.body));
+  assert.equal(result.body.studentId, studentId);
+  assert.deepEqual(result.body.balance.items.map(i => i.kind), ["course"]); // no Bag & Supplies fee
+  const [row] = await q("SELECT * FROM students WHERE id = $1", [studentId]);
+  assert.deepEqual(
+    [row.is_active, row.father_name, row.father_phone, row.father_email, row.volunteer_parent, row.volunteer_area],
+    [true, "Ravi Old", "6145550199", "old@example.com", true, "Kitchen"]); // blank boxes keep what is on file
+  assert.equal((await q("SELECT status FROM enrollments WHERE id = $1", [leftover]))[0].status, "Withdrawn");
+});
+
+test("renewing a membership keeps the date the member joined", async () => {
+  const { id: memberId } = fixtures.members.expired;
+  const joined = () => q("SELECT created_at::text AS joined, membership_year FROM members WHERE id = $1", [memberId]);
+  const [before] = await joined();
+  assert.equal((await admin("PATCH", `/api/admin/members/${memberId}/renew`, {})).status, 200);
+  assert.deepEqual((await joined())[0], { joined: before.joined, membership_year: CURRENT_YEAR });
 });
 
 // ── Student record maintenance endpoints ─────────────────────────────────────

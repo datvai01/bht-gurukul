@@ -8,6 +8,7 @@ import { useAuth } from "../AuthContext";
 import { Button } from "@/components/ui/button";
 import { adminApi } from "@/lib/adminApi";
 import { toast } from "sonner";
+import { showError, showLoadError } from "@/lib/errors";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -320,7 +321,7 @@ export default function Attendance() {
           if (levelsInCourse.length === 1) setSelectedLevelId(levelsInCourse[0].id);
         }
       })
-      .catch(() => toast.error("Failed to load classes"))
+      .catch(err => showLoadError(err, "Your classes could not be loaded."))
       .finally(() => setLoadingLevels(false));
   }, []);
 
@@ -340,7 +341,7 @@ export default function Attendance() {
         setSections(s);
         if (s.length === 1) setSelectedSection(s[0].id);
       })
-      .catch(() => setSections([]))
+      .catch(err => showLoadError(err, "The sections of this class could not be loaded."))
       .finally(() => setLoadingSections(false));
   }, [selectedLevelId]);
 
@@ -351,7 +352,7 @@ export default function Attendance() {
         studentId: number; studentCode: string; studentName: string;
       }[];
       setStudents(data.map(s => ({ studentId: s.studentId, studentCode: s.studentCode, name: s.studentName, status: "Present" })));
-    } catch { setStudents([]); }
+    } catch (err) { setStudents([]); showLoadError(err, "The students in this class could not be loaded."); }
     finally  { setLoadingStudents(false); }
   }, []);
 
@@ -362,7 +363,12 @@ export default function Attendance() {
       data.forEach(r => { map[r.studentId] = r.status; });
       setExisting(map);
       setStudents(prev => prev.map(s => ({ ...s, status: map[s.studentId] ?? "Present" })));
-    } catch { setExisting({}); }
+    } catch (err) {
+      // Without the saved marks everyone would show as Present, and saving would replace the real ones.
+      setExisting({});
+      setStudents([]);
+      showLoadError(err, "The attendance already saved for this day could not be loaded.");
+    }
   }, []);
 
   const loadHistory = useCallback(async (levelId: number) => {
@@ -370,7 +376,7 @@ export default function Attendance() {
     try {
       const data = await adminApi.attendance.history(levelId) as HistoryRow[];
       setHistory(data);
-    } catch { setHistory([]); }
+    } catch (err) { setHistory([]); showLoadError(err, "The attendance history could not be loaded."); }
     finally { setLoadingHistory(false); }
   }, []);
 
@@ -399,8 +405,8 @@ export default function Attendance() {
       toast.success("Attendance saved!");
       setTimeout(() => setSaved(false), 3000);
       loadHistory(selectedLevelId);
-    } catch {
-      toast.error("Failed to save attendance. Please try again.");
+    } catch (err) {
+      showError(err, "The attendance could not be saved.");
     } finally {
       setSaving(false);
     }

@@ -17,6 +17,8 @@ import { Button } from "@/components/ui/button";
 import { toast } from "sonner";
 import { useAuth } from "../AuthContext";
 import { canAccess } from "../rbac";
+import { TimingConflictNotice } from "@/components/registration/TimingConflictNotice";
+import { errorMessage, showError, showLoadError } from "@/lib/errors";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -55,6 +57,8 @@ type Student = {
   curriculumYear: string;
   isNewStudent: boolean;
   isActive: boolean;
+  registeredThisYear: boolean; // has a registration for registrationYear (the year open in Settings)
+  registrationYear: string;
   // Temple membership
   memberId: number | null;
   memberName: string | null;
@@ -217,6 +221,8 @@ function groupRows(raw: RawRow[]): Student[] {
         curriculumYear: r.curriculumYear as string ?? "",
         isNewStudent: r.isNewStudent as boolean ?? true,
         isActive: r.isActive as boolean ?? true,
+        registeredThisYear: r.registeredThisYear as boolean ?? false,
+        registrationYear: r.registrationYear as string ?? "",
         memberId: r.memberId as number | null ?? null,
         memberName: r.memberName as string | null ?? null,
         memberPhone: r.memberPhone as string | null ?? null,
@@ -371,7 +377,7 @@ function RegisteredSubjectsEditor({ student, onSaved }: { student: Student; onSa
         if (!cancelled) setMeta(data as Meta);
       })
       .catch(err => {
-        if (!cancelled) setMetaError(err instanceof Error ? err.message : "Failed to load course catalog.");
+        if (!cancelled) setMetaError(errorMessage(err, "The courses could not be loaded."));
       });
     return () => { cancelled = true; };
   }, [retry]);
@@ -417,12 +423,13 @@ function RegisteredSubjectsEditor({ student, onSaved }: { student: Student; onSa
     if (!course || !level) return;
     estimatedLevels.add(row.courseLevelId);
     if (enrolledRows.some(enrollment => enrollment.courseLevelId === row.courseLevelId)) return;
-    const withdrawnWithPayment = student.enrollments.some(enrollment =>
-      enrollment.enrollStatus.trim().toLowerCase() === "withdrawn" &&
-      enrollment.courseLevelId === row.courseLevelId &&
+    // One payment covers the course: it follows the student to another level.
+    const coursePayment = student.enrollments.some(enrollment =>
+      ["enrolled", "withdrawn"].includes(enrollment.enrollStatus.trim().toLowerCase()) &&
+      enrollment.courseId === row.courseId &&
       enrollment.paymentId != null
     );
-    if (withdrawnWithPayment) {
+    if (coursePayment) {
       reusedPaymentSubjects.push({ courseName: course.name, levelName: level.className || `Level ${level.levelNumber}` });
       return;
     }
@@ -451,6 +458,10 @@ function RegisteredSubjectsEditor({ student, onSaved }: { student: Student; onSa
   }
 
   async function saveSubjects() {
+    if (!rows.length) {
+      setSaveError("Keep at least one course. To stop all classes, mark the student inactive instead.");
+      return;
+    }
     if (!canManageSubjects || !meta || hasValidationErrors || missingExpectedEnrollment || saving) return;
     if (!changeReason.trim()) {
       setSaveError("Enter the reason for this subject change before saving.");
@@ -475,7 +486,7 @@ function RegisteredSubjectsEditor({ student, onSaved }: { student: Student; onSa
       toast.success("Registered subjects updated");
       onSaved();
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : "Failed to save registered subjects.");
+      setSaveError(errorMessage(err, "The student's courses could not be changed."));
     } finally {
       setSaving(false);
     }
@@ -538,7 +549,7 @@ function RegisteredSubjectsEditor({ student, onSaved }: { student: Student; onSa
                           <select className={inputCls} value={row.courseLevelId} onChange={event => updateRow(row.key, { courseLevelId: event.target.value ? Number(event.target.value) : "" })} data-testid={`select-subject-level-${row.key}`}>
                             <option value="">— Select level —</option>
                             {row.courseLevelId && !selectedLevel && <option value={row.courseLevelId}>Unavailable: {original?.level || `Level ${row.courseLevelId}`}</option>}
-                            {selectedCourse?.levels.map(level => <option key={level.id} value={level.id}>Level {level.levelNumber}{level.className ? ` — ${level.className}` : ""}</option>)}
+                            {selectedCourse?.levels.map(level => <option key={level.id} value={level.id} disabled={level.full && !enrolledRows.some(enrollment => enrollment.courseLevelId === level.id)}>Level {level.levelNumber}{level.className ? ` — ${level.className}` : ""}{level.full ? " (full)" : ""}</option>)}
                           </select>
                           {fieldErrors[index].level && <p className="text-[10px] text-red-600 mt-1" data-testid={`error-subject-level-${row.key}`}>{fieldErrors[index].level}</p>}
                         </div>
@@ -562,6 +573,7 @@ function RegisteredSubjectsEditor({ student, onSaved }: { student: Student; onSa
                   );
                 })}
               </div>
+              <TimingConflictNotice courses={rows.map(row => courses.find(course => course.id === row.courseId))} />
               <label className="block space-y-1">
                 <span className="text-xs font-semibold text-secondary">Reason for change <span className="text-red-500">*</span></span>
                 <textarea
@@ -614,12 +626,34 @@ function RegisteredSubjectsEditor({ student, onSaved }: { student: Student; onSa
   );
 }
 
+// Shown instead of the subjects editor until the student is registered for the current year.
+function NotRegisteredThisYear({ student, onRegister }: { student: Student; onRegister?: () => void }) {
+  const year = student.registrationYear;
+  return (
+    <section className="rounded-xl border border-amber-200 bg-amber-50 p-4 space-y-3 text-sm text-amber-900" data-testid="section-not-registered">
+      <p className="text-xs font-bold text-secondary uppercase tracking-wide">Registered Subjects</p>
+      {year ? (
+        <p>
+          <strong>{student.name} is not registered for {year} yet</strong>, so there are no subjects to change.
+          Register the student for {year} and choose the courses there. Earlier years stay as they are.
+        </p>
+      ) : <p>Set the registration curriculum year in Settings → Academic first.</p>}
+      {year && onRegister && (
+        <Button type="button" onClick={onRegister} className="gap-2" data-testid="button-register-this-year">
+          <UserPlus className="w-4 h-4" /> Register for {year}
+        </Button>
+      )}
+    </section>
+  );
+}
+
 function EditStudentPanel({
-  student, onClose, onSaved, curriculumYears,
+  student, onClose, onSaved, onRegister, curriculumYears,
 }: {
   student: Student;
   onClose: () => void;
   onSaved: () => void;
+  onRegister?: () => void; // omitted when this user may not register students
   curriculumYears: string[];
 }) {
   const nameParts = student.name.split(" ");
@@ -657,7 +691,7 @@ function EditStudentPanel({
       toast.success(`${firstName} ${lastName} updated`);
       onSaved();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Update failed");
+      showError(err, "The student's details could not be saved.");
     } finally {
       setSaving(false);
     }
@@ -671,7 +705,7 @@ function EditStudentPanel({
           <div className="flex items-center gap-2">
             <Pencil className="w-4 h-4" />
             <div>
-              <h2 className="font-bold text-sm">Edit Student</h2>
+              <h2 className="font-bold text-sm text-white">Edit Student</h2>
               <p className="text-white/70 text-xs">{student.id}</p>
             </div>
           </div>
@@ -757,7 +791,9 @@ function EditStudentPanel({
               <input value={address} onChange={e => setAddress(e.target.value)} placeholder="Street, City, State ZIP" className={inputCls} />
             </div>
 
-            <RegisteredSubjectsEditor student={student} onSaved={onSaved} />
+            {student.registeredThisYear
+              ? <RegisteredSubjectsEditor student={student} onSaved={onSaved} />
+              : <NotRegisteredThisYear student={student} onRegister={onRegister} />}
           </div>
 
           <div className="px-6 py-4 border-t border-border flex gap-3 justify-end bg-gray-50 shrink-0">
@@ -775,15 +811,19 @@ function EditStudentPanel({
 
 // Course catalogue from /api/admin/students/meta, used by the edit panel.
 type MetaSection  = { id: number; sectionName: string };
-type MetaLevel    = { id: number; levelNumber: number; className: string; sections: MetaSection[] };
-type MetaCourse   = { id: number; name: string; icon: string; fee?: number | null; levels: MetaLevel[] };
+type MetaLevel    = { id: number; levelNumber: number; className: string; full?: boolean; sections: MetaSection[] };
+type MetaCourse   = { id: number; name: string; icon: string; fee?: number | null; schedule?: string; levels: MetaLevel[] };
 type Meta         = { courses: MetaCourse[] };
 
 // ─── Register Student Panel ──────────────────────────────────────────────────
 // Quick-access drawer around the shared registration form, so registrations from the Students
 // page follow exactly the same flow and validations as the Student Registration page.
 
-function RegisterStudentPanel({ onClose, onRegistered }: { onClose: () => void; onRegistered: () => void }) {
+function RegisterStudentPanel({ student, onClose, onRegistered }: {
+  student?: Student; // start with this student's member and details filled in
+  onClose: () => void;
+  onRegistered: () => void;
+}) {
   return (
     <div className="fixed inset-0 z-50 flex justify-end">
       <div className="absolute inset-0 bg-black/40" onClick={onClose} />
@@ -791,7 +831,7 @@ function RegisterStudentPanel({ onClose, onRegistered }: { onClose: () => void; 
         <div className="px-6 py-5 border-b border-border flex items-center justify-between bg-secondary text-white shrink-0">
           <div className="flex items-center gap-2">
             <UserPlus className="w-5 h-5" />
-            <h2 className="text-lg font-bold">Register Student</h2>
+            <h2 className="text-lg font-bold text-white">Register Student</h2>
           </div>
           <button type="button" onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/10" aria-label="Close">
             <X className="w-5 h-5" />
@@ -800,6 +840,7 @@ function RegisterStudentPanel({ onClose, onRegistered }: { onClose: () => void; 
         <div className="p-6">
           <StudentRegistrationForm
             adminMode
+            startWith={student?.memberPhone ? { memberPhone: student.memberPhone, studentCode: student.id } : undefined}
             submitLabel="Register Student"
             onBack={onClose}
             onSuccess={(studentCode, studentName) => {
@@ -881,7 +922,7 @@ function PaymentDrawer({ student, onClose, onRefresh }: {
       setEditingId(null);
       onRefresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update payment");
+      showError(err, "The payment could not be saved.");
     } finally {
       setSaving(false);
     }
@@ -918,7 +959,7 @@ function PaymentDrawer({ student, onClose, onRefresh }: {
       setBagEditing(false);
       onRefresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update the fee");
+      showError(err, "The fee payment could not be saved.");
     } finally {
       setSaving(false);
     }
@@ -981,7 +1022,7 @@ function PaymentDrawer({ student, onClose, onRefresh }: {
       setPayReceipt("");
       onRefresh();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Could not record the payment");
+      showError(err, "The payment could not be recorded.");
     } finally {
       setMarking(false);
     }
@@ -1373,6 +1414,7 @@ export default function Students() {
   // ── panels / dialogs
   const [editStudent,    setEditStudent]    = useState<Student | null>(null);
   const [showRegister,   setShowRegister]   = useState(false);
+  const [registerStudent, setRegisterStudent] = useState<Student | null>(null);
   const [deleteCodes,    setDeleteCodes]    = useState<string[] | null>(null);
   const [paymentDrawer,  setPaymentDrawer]  = useState<Student | null>(null);
   const [confirmInactive, setConfirmInactive] = useState(false);
@@ -1395,24 +1437,24 @@ export default function Students() {
     setLoadError(null);
     adminApi.students.list()
       .then((d) => setRawStudents(groupRows(d as RawRow[])))
-      .catch((err) => setLoadError(err instanceof Error ? err.message : "Could not load students."))
+      .catch((err) => setLoadError(errorMessage(err, "The students could not be loaded.")))
       .finally(() => setLoading(false));
   }, []);
 
   const loadUnlinkedCount = useCallback(() => {
     if (!isAdmin) return;
-    adminApi.students.unlinkedCount().then(r => setUnlinkedCount(r.unlinkedCount ?? 0)).catch(() => {});
+    adminApi.students.unlinkedCount().then(r => setUnlinkedCount(r.unlinkedCount ?? 0)).catch(err => showLoadError(err, "The number of students without a member could not be loaded."));
   }, [isAdmin]);
 
   async function runBackfill() {
     setBackfilling(true);
     try {
       const res = await adminApi.backfill.linkMembers();
-      toast.success(`Backfill complete: ${res.totalStudentsFixed} student(s) linked to member records.`);
+      toast.success(`${res.totalStudentsFixed} student(s) linked to member records.`);
       loadStudents();
       loadUnlinkedCount();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Backfill failed");
+      showError(err, "The students could not be linked to members.");
     } finally {
       setBackfilling(false);
     }
@@ -1423,7 +1465,7 @@ export default function Students() {
     try {
       const data = await adminApi.students.duplicates();
       setDupGroups(data as DupGroup[][]);
-    } catch { toast.error("Failed to load duplicates"); }
+    } catch (err) { showLoadError(err, "The check for duplicate students could not be completed."); }
     finally { setDupLoading(false); }
   }
 
@@ -1434,7 +1476,7 @@ export default function Students() {
       toast.success(`Merged ${result.merged} duplicate record${result.merged !== 1 ? "s" : ""} into ${canonicalCode}`);
       await loadDuplicates();
       loadStudents();
-    } catch (err) { toast.error(err instanceof Error ? err.message : "Failed to merge"); }
+    } catch (err) { showError(err, "The duplicate students could not be merged."); }
     finally { setMergingGroup(null); }
   }
 
@@ -1555,7 +1597,7 @@ export default function Students() {
       setSelected(new Set());
       loadStudents();
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to update");
+      showError(err, "The students' status could not be changed.");
     } finally {
       setActionLoading(false);
       setConfirmInactive(false);
@@ -1957,7 +1999,7 @@ export default function Students() {
                             await adminApi.students.setStatus(s.id, !s.isActive);
                             toast.success(`${s.name} marked ${!s.isActive ? "active" : "inactive"}`);
                             loadStudents();
-                          } catch { toast.error("Failed to update status"); }
+                          } catch (err) { showError(err, "The student's status could not be changed."); }
                         }}
                         className="p-1 rounded hover:bg-gray-100 text-muted-foreground hover:text-secondary transition-colors"
                       >
@@ -2026,6 +2068,13 @@ export default function Students() {
       {showRegister && (
         <RegisterStudentPanel onClose={() => setShowRegister(false)} onRegistered={() => { setShowRegister(false); loadStudents(); }} />
       )}
+      {registerStudent && (
+        <RegisterStudentPanel
+          student={registerStudent}
+          onClose={() => setRegisterStudent(null)}
+          onRegistered={() => { setRegisterStudent(null); loadStudents(); }}
+        />
+      )}
 
       {editStudent && (
         <EditStudentPanel
@@ -2033,6 +2082,7 @@ export default function Students() {
           curriculumYears={activeYearsListLong}
           onClose={() => setEditStudent(null)}
           onSaved={() => { setEditStudent(null); loadStudents(); }}
+          onRegister={canRegister ? () => { setRegisterStudent(editStudent); setEditStudent(null); } : undefined}
         />
       )}
 

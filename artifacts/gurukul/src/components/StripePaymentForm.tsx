@@ -9,6 +9,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Loader2, CreditCard, CheckCircle2, AlertCircle, ShieldCheck } from "lucide-react";
 import type { RegistrationBalance } from "@/lib/adminApi";
+import { apiFetch, errorMessage, failureFrom } from "@/lib/errors";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -50,7 +51,7 @@ function CardForm({
     setError(null);
 
     try {
-      const res = await fetch("/api/payments/create-intent", {
+      const res = await apiFetch("/api/payments/create-intent", {
         method:  "POST",
         headers: { "Content-Type": "application/json" },
         body:    JSON.stringify({ amount: totalCents, studentCode, studentName, description }),
@@ -72,21 +73,21 @@ function CardForm({
       }
 
       const card = elements.getElement(CardElement);
-      if (!card) { setError("Card element not ready."); return; }
+      if (!card) { setError("The card form is still loading. Wait a moment and try again."); return; }
 
       const { error: stripeError, paymentIntent } = await stripe.confirmCardPayment(data.clientSecret, {
         payment_method: { card },
       });
 
       if (stripeError) {
-        setError(stripeError.message ?? "Payment failed. Please try again.");
+        setError(stripeError.message ?? "Your card was not accepted. Check the card details or try another card.");
       } else if (paymentIntent?.status === "succeeded") {
         onPaymentDone(true, paymentIntent.id);
       } else {
-        setError("Payment was not completed. Please try again.");
+        setError("The payment was not completed. Please try again.");
       }
-    } catch {
-      setError("A network error occurred. Please try again.");
+    } catch (err) {
+      setError(errorMessage(err, "The payment could not be completed."));
     } finally {
       setProcessing(false);
     }
@@ -151,8 +152,8 @@ export function StripePaymentForm({
   const description  = `Gurukul Registration — ${studentName} — ${courseCount} course(s)`;
 
   useEffect(() => {
-    fetch("/api/payments/config")
-      .then(r => r.json())
+    apiFetch("/api/payments/config")
+      .then(async r => { if (!r.ok) throw await failureFrom(r); return r.json(); })
       .then((data: { publishableKey?: string }) => {
         const key = data.publishableKey ?? "";
         if (!key || key === "pk_test_placeholder" || key === "") {
@@ -163,7 +164,7 @@ export function StripePaymentForm({
       })
       .catch((err) => {
         console.error("Payment gateway config load failed:", err);
-        setLoadError("Could not load payment configuration.");
+        setLoadError("Online payment could not be loaded. Refresh the page, or pay at the Temple Administration Desk.");
       })
       .finally(() => setConfigLoading(false));
   }, []);

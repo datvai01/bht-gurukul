@@ -2,6 +2,7 @@ import { Router, type IRouter } from "express";
 import { db } from "@workspace/db";
 import { announcementsTable } from "@workspace/db/schema";
 import { desc } from "drizzle-orm";
+import { sendFailure } from "../lib/failure";
 
 const router: IRouter = Router();
 
@@ -24,8 +25,7 @@ router.get("/", async (req, res) => {
       }))
     );
   } catch (err) {
-    req.log.error({ err }, "Failed to fetch announcements");
-    res.status(500).json({ error: "Failed to fetch announcements" });
+    sendFailure(req, res, err, "The announcements could not be loaded.");
   }
 });
 

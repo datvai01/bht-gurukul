@@ -4,6 +4,7 @@ import bcrypt from "bcryptjs";
 import { db } from "@workspace/db";
 import { portalUsersTable } from "@workspace/db/schema";
 import { eq, desc } from "drizzle-orm";
+import { sendFailure, sendGone } from "../../lib/failure";
 
 const router: IRouter = Router();
 
@@ -24,7 +25,7 @@ function safeUser(u: typeof portalUsersTable.$inferSelect) {
 }
 
 // GET /api/admin/portal-users
-router.get("/", async (_req, res) => {
+router.get("/", async (req, res) => {
   try {
     const users = await db
       .select()
@@ -32,8 +33,7 @@ router.get("/", async (_req, res) => {
       .orderBy(desc(portalUsersTable.createdAt));
     return res.json(users.map(safeUser));
   } catch (err) {
-    console.error("[portal-users GET]", err);
-    return res.status(500).json({ error: "Failed to fetch users." });
+    return sendFailure(req, res, err, "The staff logins could not be loaded.");
   }
 });
 
@@ -42,14 +42,14 @@ router.post("/", async (req, res) => {
   try {
     const { name, phone, role } = req.body as { name?: string; phone?: string; role?: string };
     if (!name || !phone || !role) {
-      return res.status(400).json({ error: "name, phone, and role are required." });
+      return res.status(400).json({ error: "Enter a name and phone number, and choose a role." });
     }
     const clean = phone.replace(/\D/g, "");
     if (clean.length !== 10) {
-      return res.status(400).json({ error: "Phone must be 10 digits." });
+      return res.status(400).json({ error: "Enter a 10-digit phone number." });
     }
     if (!["teacher", "assistant"].includes(role)) {
-      return res.status(400).json({ error: "Role must be teacher or assistant." });
+      return res.status(400).json({ error: "Choose Teacher or Assistant." });
     }
 
     const pin     = generatePin();
@@ -72,8 +72,7 @@ router.post("/", async (req, res) => {
     if (pgCode === "23505") {
       return res.status(409).json({ error: "A user with this phone number already exists." });
     }
-    console.error("[portal-users POST]", err);
-    return res.status(500).json({ error: "Failed to create user." });
+    return sendFailure(req, res, err, "The staff login could not be created.");
   }
 });
 
@@ -83,18 +82,17 @@ router.patch("/:id/status", async (req, res) => {
     const id     = parseInt(req.params.id, 10);
     const { status } = req.body as { status?: "active" | "inactive" };
     if (!status || !["active", "inactive"].includes(status)) {
-      return res.status(400).json({ error: "status must be active or inactive." });
+      return res.status(400).json({ error: "Choose Active or Inactive." });
     }
     const [updated] = await db
       .update(portalUsersTable)
       .set({ status, updatedAt: new Date() })
       .where(eq(portalUsersTable.id, id))
       .returning();
-    if (!updated) return res.status(404).json({ error: "User not found." });
+    if (!updated) return sendGone(res, "staff login");
     return res.json(safeUser(updated));
   } catch (err) {
-    console.error("[portal-users PATCH status]", err);
-    return res.status(500).json({ error: "Failed to update status." });
+    return sendFailure(req, res, err, "The status could not be changed.");
   }
 });
 
@@ -109,11 +107,10 @@ router.patch("/:id/reset-pin", async (req, res) => {
       .set({ pinHash, loginAttempts: 0, lockedUntil: null, updatedAt: new Date() })
       .where(eq(portalUsersTable.id, id))
       .returning();
-    if (!updated) return res.status(404).json({ error: "User not found." });
+    if (!updated) return sendGone(res, "staff login");
     return res.json({ ...safeUser(updated), pin });
   } catch (err) {
-    console.error("[portal-users PATCH reset-pin]", err);
-    return res.status(500).json({ error: "Failed to reset PIN." });
+    return sendFailure(req, res, err, "The PIN could not be reset.");
   }
 });
 
@@ -124,8 +121,7 @@ router.delete("/:id", async (req, res) => {
     await db.delete(portalUsersTable).where(eq(portalUsersTable.id, id));
     return res.json({ success: true });
   } catch (err) {
-    console.error("[portal-users DELETE]", err);
-    return res.status(500).json({ error: "Failed to delete user." });
+    return sendFailure(req, res, err, "The staff login could not be deleted.");
   }
 });
 

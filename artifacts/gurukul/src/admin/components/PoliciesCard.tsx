@@ -6,6 +6,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { PolicyText } from "@/components/PolicyText";
 import { adminApi } from "@/lib/adminApi";
 import { fetchPolicies, POLICIES_KEY, POLICIES_URL } from "@/lib/policies";
+import { errorMessage } from "@/lib/errors";
 
 /** Settings → Policies: edits the text parents read and agree to when they register a student. */
 export function PoliciesCard() {
@@ -19,7 +20,7 @@ export function PoliciesCard() {
   useEffect(() => {
     fetchPolicies()
       .then(policies => { setText(policies.text); setSavedText(policies.text); setUpdatedAt(policies.updatedAt); })
-      .catch(() => setError("The policies could not be loaded. Refresh the page to try again."));
+      .catch(err => setError(errorMessage(err, "The policies could not be loaded.")));
   }, []);
 
   async function save() {
@@ -32,7 +33,7 @@ export function PoliciesCard() {
       setSaved(true);
       setTimeout(() => setSaved(false), 3000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save. Please try again.");
+      setError(errorMessage(err, "The policies could not be saved."));
     } finally {
       setSaving(false);
     }

@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { adminApi, type EmailSettingsInput, type EmailSettingsView } from "@/lib/adminApi";
+import { errorMessage } from "@/lib/errors";
 
 // Settings → Email (super admin only): the SMTP server and sender used for every email the portal
 // sends. The password is write-only: it is never shown again once saved.
@@ -36,7 +37,7 @@ export function EmailSettingsCard() {
   }
 
   useEffect(() => {
-    adminApi.emailSettings.get().then(apply).catch(err => setLoadError(err instanceof Error ? err.message : "Could not load email settings."));
+    adminApi.emailSettings.get().then(apply).catch(err => setLoadError(errorMessage(err, "The email settings could not be loaded.")));
   }, []);
 
   function update(patch: Partial<EmailSettingsInput>) {
@@ -55,7 +56,7 @@ export function EmailSettingsCard() {
       setSaved(true);
       setTestResult(null);
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : "Could not save the email settings.");
+      setSaveError(errorMessage(err, "The email settings could not be saved."));
     } finally {
       setSaving(false);
     }
@@ -68,7 +69,7 @@ export function EmailSettingsCard() {
       const result = await adminApi.emailSettings.test(testTo.trim() || undefined);
       setTestResult({ ok: true, text: result.note ? `${result.note} (${result.route})` : `Test email sent to ${result.to} via ${result.route}.` });
     } catch (err) {
-      setTestResult({ ok: false, text: err instanceof Error ? err.message : "The test email could not be sent." });
+      setTestResult({ ok: false, text: errorMessage(err, "The test email could not be sent.") });
     } finally {
       setTesting(false);
     }

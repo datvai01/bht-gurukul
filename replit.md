@@ -154,7 +154,7 @@ Implements "BHT Gurukul Student Registration Flow & Validations" (v4/v6).
 **Flow:** choose Existing BHT Member / New Member → email OTP (existing members see only a masked email
 before OTP; new members' phone and email must not exist anywhere in BHT records) → new members complete
 membership (first and last name stored separately) → student details, checked for age (≥ 6 on the Session
-Start Date), duplicate student (member + first + last name + DOB) and duplicate current-year registration →
+Start Date), duplicate student (first + last name + DOB, under this or any other member) and duplicate current-year registration →
 course selection (one level per course, course-specific fees) → policy acceptance → submit.
 
 **Admin registration** (`/admin/register` and Students → Register Student) uses the same
@@ -167,10 +167,17 @@ configured one, and a new member's phone and email must not already exist in BHT
 **Rules enforced on the server** (`routes/admin/students.ts`, `routes/admin/members.ts`, `routes/payments.ts`):
 - One registration per student per curriculum year; parents cannot change subjects after submission
   (admins can, with a required reason recorded in the audit log).
+- The same name and date of birth under another member stops the registration (`code: "possible-duplicate"`).
+  Parents get a neutral message and staff get a dashboard task; staff can confirm it is a different student.
+- A level is full when its active sections are full (or its own `capacity` if it has no sections). Full levels
+  cannot be chosen by parents or staff; staff change the class size of a section in Course Management.
+- Changing level within a course moves the course payment to the new level. A registration keeps at least one course.
+- Student and parent details are checked again on the server (`lib/registration-rules.ts`); the enrollment date is always today.
 - Fees come only from administrator configuration — nothing is hard-coded. A course with no fee cannot be
   selected, and new memberships are blocked if the membership fee is not configured.
 - Membership ends December 31 of its year; a paid advance renewal (next year's `membership_payments` row
   marked Paid) extends it through December 31 of the following year (`members.membership_year`).
+  Renewing moves `membership_year` only; `members.created_at` stays the date the member joined.
 - Payment never blocks registration. Validated members choose Pay Online or Temple Desk; new/unvalidated
   members pay at the Temple Desk only. Unpaid rows carry `pending_reason`
   ("Temple Desk Payment" or "Temple Desk Validation/Payment").
@@ -181,9 +188,10 @@ configured one, and a new member's phone and email must not already exist in BHT
 - Class timing exists only on the course (`courses.schedule`, "Class Timing" in Course Management);
   levels and sections have no timing of their own. Parents see it during course selection, and teacher
   section assignments are blocked when two courses meet at the same time. Parents choose course and
-  level only; administrators assign sections. Each course shows its course coordinator.
+  level only; administrators assign sections. Choosing two courses at the same time shows a warning but is allowed. Each course shows its course coordinator.
 - New students (first registration with BHT Gurukul) pay a one-time Bag & Supplies fee, stored in
-  `student_fees` (one per student). The amount is the `bag_supplies_fee` setting ($11.00 by default);
+  `student_fees` (one per student). Students uploaded with "Returning Student" = Yes (`is_new_student = false`)
+  are not charged. The amount is the `bag_supplies_fee` setting ($11.00 by default);
   admins record its payment in the student's Payment Details drawer.
 
 **Policies:** administrators edit the policies in Settings → Policies (setting `gurukul_policies`, plain text
@@ -267,6 +275,19 @@ N filtered results** selects every matching record on every page.
   `node --test artifacts/gurukul/src/admin/components/email/selection.test.mjs`, and against a running
   API `node --test artifacts/api-server/test/bulk-email.integration.mjs` (needs `DATABASE_URL`,
   `TEST_BASE_URL`, `API_LOG_FILE`).
+
+## Failure messages
+
+Every failure must say, in plain words, what could not be done, why, and what to do next.
+
+- Server: catch blocks call `sendFailure(req, res, err, "The course could not be saved.")` from `lib/failure.ts`. It
+  explains duplicates, records in use and missing values; add a sentence to `DUPLICATES` or `STILL_USED` there when a
+  table gets a new unique rule or foreign key. Unknown errors show a reference that is also in the server log. Use
+  `sendGone()` for deleted records and `missingValue()` (`lib/required.ts`) for blank required fields.
+- Website: catch blocks call `showError`, `showLoadError` or `errorMessage` from `lib/errors.ts`. Never leave a catch
+  empty. To react to one particular failure, compare the error's `code`, never its wording.
+- Tests: `src/lib/failure.test.mjs`, and against a running API
+  `node --test artifacts/api-server/test/failure-messages.integration.mjs` (`SHOW_MESSAGES=1` prints every message).
 
 ## Structure
 

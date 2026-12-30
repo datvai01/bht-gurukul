@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { adminApi, type BulkGuide, type BulkPreview } from "@/lib/adminApi";
+import { errorMessage } from "@/lib/errors";
 
 // Member Management → Bulk Update: download an Excel file, edit it, upload it, review, apply.
 
@@ -27,7 +28,7 @@ export function BulkUpdateDialog({ selectedIds, onClose, onApplied }: Props) {
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
 
-  useEffect(() => { adminApi.records.bulkGuide().then(setGuide).catch(() => setError("Could not load the guidelines.")); }, []);
+  useEffect(() => { adminApi.records.bulkGuide().then(setGuide).catch(err => setError(errorMessage(err, "The guidelines could not be loaded."))); }, []);
 
   async function download(kind: "all" | "selected" | "blank") {
     setDownloading(kind);
@@ -41,7 +42,7 @@ export function BulkUpdateDialog({ selectedIds, onClose, onApplied }: Props) {
       link.click();
       URL.revokeObjectURL(url);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not create the file.");
+      setError(errorMessage(err, "The Excel file could not be created."));
     } finally {
       setDownloading("");
     }
@@ -55,7 +56,7 @@ export function BulkUpdateDialog({ selectedIds, onClose, onApplied }: Props) {
     try {
       setPreview(await adminApi.records.bulkPreview(next));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "The file could not be read.");
+      setError(errorMessage(err, "The file could not be checked."));
     } finally {
       setBusy(null);
     }
@@ -70,7 +71,7 @@ export function BulkUpdateDialog({ selectedIds, onClose, onApplied }: Props) {
       toast.success(`${summary.members.add + summary.students.add} added, ${summary.members.update + summary.students.update} updated`);
       onApplied();
     } catch (err) {
-      const message = err instanceof Error ? err.message : "The changes could not be applied.";
+      const message = errorMessage(err, "The changes could not be applied.");
       if ((err as { status?: number }).status === 409) await check(file); // show the up-to-date changes
       setError(message);
     } finally {

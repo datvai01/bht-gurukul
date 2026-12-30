@@ -8,6 +8,7 @@ import {
   portalSettingsTable,
 } from "@workspace/db/schema";
 import { and, eq, gte, inArray, sql } from "drizzle-orm";
+import { sendFailure } from "../../lib/failure";
 
 const router = Router();
 
@@ -70,8 +71,7 @@ router.get("/summary", async (req, res) => {
       pendingPayments: Number(counts?.pending_payments ?? 0),
     });
   } catch (err) {
-    req.log.error({ err }, "Failed to build dashboard summary");
-    return res.status(500).json({ error: "Could not load the dashboard summary." });
+    return sendFailure(req, res, err, "The dashboard figures could not be loaded.");
   }
 });
 

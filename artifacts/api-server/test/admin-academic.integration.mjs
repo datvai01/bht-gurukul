@@ -953,7 +953,7 @@ test("announcements, events and testimonials admin CRUD with active-testimonial 
 
   const fourthActive = await admin("POST", "/api/admin/testimonials", { name: `${TAG} Quote 5`, detail: "x", quote: "x" });
   assert.equal(fourthActive.status, 400);
-  assert.match(fourthActive.body.error, /Maximum of 3/i);
+  assert.match(fourthActive.body.error, /at most 3/i);
 
   const testList = await admin("GET", "/api/admin/testimonials");
   assert.equal(testList.status, 200);

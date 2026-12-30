@@ -1,5 +1,5 @@
 import { Switch, Route, Router as WouterRouter, useLocation } from "wouter";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryCache, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 
@@ -16,11 +16,17 @@ import ParentsPortal from "@/pages/ParentsPortal";
 import Contact from "@/pages/Contact";
 import Register from "@/pages/Register";
 import Policies from "@/pages/Policies";
+import { PageErrorBoundary } from "@/components/PageErrorBoundary";
 import NotFound from "@/pages/not-found";
 import StudentsCorner from "@/pages/StudentsCorner";
 import AdminApp from "@/admin/AdminApp";
+import { toast } from "sonner";
 
 const queryClient = new QueryClient({
+  // Without this a list that failed to load looks like an empty one.
+  queryCache: new QueryCache({
+    onError: () => toast.error("Some information on this page could not be loaded. Check your internet connection and refresh the page.", { id: "load-error", duration: 9000 }),
+  }),
   defaultOptions: {
     queries: {
       refetchOnWindowFocus: false,
@@ -76,9 +82,11 @@ function App() {
     <QueryClientProvider client={queryClient}>
       <TooltipProvider>
         <WouterRouter base={import.meta.env.BASE_URL.replace(/\/$/, "")}>
-          <Router />
+          <PageErrorBoundary>
+            <Router />
+          </PageErrorBoundary>
         </WouterRouter>
-        <Toaster />
+        <Toaster theme="light" richColors closeButton expand />
       </TooltipProvider>
     </QueryClientProvider>
   );

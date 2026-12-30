@@ -1,3 +1,4 @@
+import { apiFetch, failureFrom, RequestError } from "@/lib/errors";
 const BASE = "/api/admin";
 const AUTH_KEY = "gurukul_admin_auth_v2";
 
@@ -10,24 +11,19 @@ function noteEndedSession(status: number, code: unknown) {
   }
 }
 
+async function refused(res: Response): Promise<RequestError> {
+  const error = await failureFrom(res);
+  noteEndedSession(res.status, error.code);
+  return error;
+}
+
 // The server identifies staff from their signed session cookie; nothing about the user is sent here.
 async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {};
   if (body) headers["Content-Type"] = "application/json";
 
-  const res = await fetch(`${BASE}${path}`, {
-    method,
-    headers,
-    body: body ? JSON.stringify(body) : undefined,
-    credentials: "same-origin",
-  });
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ error: res.statusText }));
-    noteEndedSession(res.status, err.code);
-    const error = new Error(err.error ?? `Request failed: ${res.status}`);
-    Object.assign(error, { status: res.status, code: typeof err.code === "string" ? err.code : undefined, fields: err.fields });
-    throw error;
-  }
+  const res = await apiFetch(`${BASE}${path}`, { method, headers, body: body ? JSON.stringify(body) : undefined });
+  if (!res.ok) throw await refused(res);
   return res.json();
 }
 
@@ -75,6 +71,8 @@ export type DuplicateStudentCheck = {
   // firstRegistration: no earlier registration or enrollment (a new student pays the Bag & Supplies fee)
   student: { studentCode: string; name: string; dob: string | null; grade: string | null; firstRegistration: boolean } | null;
   currentRegistration: CurrentRegistrationSummary | null;
+  // Set when the same name and date of birth is on file under another member.
+  possibleDuplicate: string | null;
 };
 
 export const adminApi = {
@@ -94,7 +92,7 @@ export const adminApi = {
     unlinkedCount:   () => request<{ unlinkedCount: number }>("GET", "/students/unlinked-count"),
     register: (data: {
       firstName: string; lastName: string;
-      dob?: string; grade?: string; isNewStudent?: boolean;
+      dob?: string; grade?: string;
       curriculumYear?: string; memberId?: number;
       // A new member, created together with the student (instead of memberId).
       newMember?: { firstName: string; lastName: string; email: string; phone: string; employer?: string };
@@ -106,8 +104,9 @@ export const adminApi = {
       membershipFeeDecision?: string;
       advanceMembershipRenewal?: boolean;
       policyAccepted?: boolean;
+      allowPossibleDuplicate?: boolean; // staff only
       studentCode?: string;
-      enrollments: { courseLevelId: number; sectionId?: number | null; enrollDate?: string; amountDue?: string }[];
+      enrollments: { courseLevelId: number; sectionId?: number | null }[];
     }) => request<{ success: boolean; studentCode: string; studentId: number; memberId: number; memberCode: string | null; isNewMember: boolean; balance: RegistrationBalance | null; confirmationEmail: string | null }>("POST", "/students", data),
     checkDuplicate: (data: { memberId: number; firstName: string; lastName: string; dob: string }) =>
       request<DuplicateStudentCheck>("POST", "/students/check-duplicate", data),
@@ -353,9 +352,10 @@ export const adminApi = {
       days: Array<Record<string, string | number>>;
     }>("GET", "/audit/activity"),
     purge: () => request<{ success: boolean; deleted: number; retentionDays: number }>("POST", "/audit/purge"),
-    exportUrl: (params?: Record<string, string>) => {
-      const qs = params ? "?" + new URLSearchParams(params).toString() : "";
-      return `/api/admin/audit/export${qs}`;
+    exportFile: async (params: Record<string, string>): Promise<Blob> => {
+      const res = await apiFetch(`${BASE}/audit/export?${new URLSearchParams(params)}`);
+      if (!res.ok) throw await refused(res);
+      return res.blob();
     },
   },
   dashboard: {
@@ -428,10 +428,10 @@ export const adminApi = {
       request<{ success: boolean; deletedMembers: number; deletedStudents: number }>("POST", "/records/delete", data),
     bulkGuide: () => request<BulkGuide>("GET", "/records/bulk/guide"),
     bulkFile: async (data: { memberIds?: number[]; blank?: boolean }): Promise<Blob> => {
-      const res = await fetch(`${BASE}/records/bulk/file`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data), credentials: "same-origin",
+      const res = await apiFetch(`${BASE}/records/bulk/file`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(data),
       });
-      if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error ?? "Could not create the file.");
+      if (!res.ok) throw await refused(res);
       return res.blob();
     },
     bulkPreview: (file: File) => uploadWorkbook<BulkPreview>("/records/bulk/preview", file),
@@ -441,13 +441,11 @@ export const adminApi = {
 };
 
 async function uploadWorkbook<T>(path: string, file: File): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
-    method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file, credentials: "same-origin",
+  const res = await apiFetch(`${BASE}${path}`, {
+    method: "POST", headers: { "Content-Type": "application/octet-stream" }, body: file,
   });
-  const body = await res.json().catch(() => ({}));
-  if (!res.ok) noteEndedSession(res.status, body.code);
-  if (!res.ok) throw Object.assign(new Error(body.error ?? "The file could not be processed."), { status: res.status });
-  return body as T;
+  if (!res.ok) throw await refused(res);
+  return res.json() as Promise<T>;
 }
 
 export type MemberFormInput = {

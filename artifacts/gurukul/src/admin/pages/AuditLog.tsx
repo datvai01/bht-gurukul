@@ -11,6 +11,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { usePortalSettings } from "@/admin/contexts/PortalSettingsContext";
+import { errorMessage, showError, showLoadError } from "@/lib/errors";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -314,7 +315,7 @@ export default function AuditLog() {
       setTotal(result.total);
       setRetentionDays(result.retentionDays);
     } catch (err: any) {
-      setError(err?.message ?? "Failed to load audit logs");
+      setError(errorMessage(err, "The audit records could not be loaded."));
     } finally {
       setLoading(false);
     }
@@ -323,8 +324,8 @@ export default function AuditLog() {
   useEffect(() => { load(); }, [load]);
 
   useEffect(() => {
-    adminApi.audit.users().then(setUsers).catch(() => {});
-    adminApi.audit.activity().then(setActivityData).catch(() => {});
+    adminApi.audit.users().then(setUsers).catch(err => showLoadError(err, "The list of people could not be loaded."));
+    adminApi.audit.activity().then(setActivityData).catch(err => showLoadError(err, "The audit chart could not be loaded."));
   }, []);
 
   function handleSearch() { setSearch(searchInput); setPage(1); }
@@ -352,20 +353,29 @@ export default function AuditLog() {
     setPurgeMsg(null);
     try {
       const r = await adminApi.audit.purge();
-      setPurgeMsg(`Purged ${r.deleted} record${r.deleted !== 1 ? "s" : ""} older than ${r.retentionDays} days.`);
+      setPurgeMsg(`Removed ${r.deleted} record${r.deleted !== 1 ? "s" : ""} older than ${r.retentionDays} days.`);
       load();
     } catch (err: any) {
-      setPurgeMsg(`Error: ${err?.message ?? "Failed to purge"}`);
+      setPurgeMsg(`Error: ${errorMessage(err, "The old audit records could not be removed.")}`);
     } finally {
       setPurging(false);
     }
   }
 
-  function handleExport() {
+  async function handleExport() {
     const params = buildParams();
     delete params.page;
     delete params.limit;
-    window.open(adminApi.audit.exportUrl(params), "_blank");
+    try {
+      const url = URL.createObjectURL(await adminApi.audit.exportFile(params));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `audit-log-${new Date().toLocaleDateString("en-CA")}.csv`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      showError(err, "The audit file could not be created.");
+    }
   }
 
   const totalPages = Math.ceil(total / limit);

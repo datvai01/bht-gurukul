@@ -136,8 +136,8 @@ const SECTIONS: SpecSection[] = [
       "Student Registration is the form used to admit new students into the Gurukul and enrol them in a course section. Every student must be linked to an active temple member record (the member represents the family). Once registered, the student is visible in Student Management and appears in the teacher's attendance roster.",
     steps: [
       { heading: "Open the form", detail: "Go to Student Registration in the sidebar, or click the + Register Student button from the Student Management page. The form opens as a slide-over panel." },
-      { heading: "Link to a temple member (mandatory)", detail: "Start typing the family's name or phone in the Member search box. Select the matching active member from the dropdown. This links the student to the family's temple membership. Only Active members appear — Expired memberships must be renewed first." },
-      { heading: "Enter student details", detail: "Fill in: Student Name, Date of Birth, Grade (school grade level), Curriculum Year, and check 'New Student' if this is their first year at the Gurukul." },
+      { heading: "Link to a temple member (mandatory)", detail: "Start typing the family's name or phone in the Member search box. Select the matching active member from the dropdown. This links the student to the family's temple membership. If a child with the same name and date of birth is already under another member, registration stops: register the child under that member, or confirm it is a different student. Only Active members appear — Expired memberships must be renewed first." },
+      { heading: "Enter student details", detail: "Fill in: Student Name, Date of Birth, Grade (school grade level), Curriculum Year. The portal works out whether the student is new (Bag & Supplies fee) or returning." },
       { heading: "Enter parent contacts", detail: "Fill in mother and father details separately — each has their own Name, Phone, and Email fields. Both sets are optional but at least one contact is strongly recommended for communication purposes." },
       { heading: "Choose enrollment", detail: "Select Course → Level → Section using the cascading dropdowns. The section automatically determines the assigned teacher. You can leave section blank if class placement is still pending." },
       { heading: "Set payment details", detail: "Enter the fee Amount Due, Amount Paid (0 if not yet paid), Payment Method (Cash / Check / Online / Waived), and an optional Receipt ID." },
@@ -147,6 +147,7 @@ const SECTIONS: SpecSection[] = [
       "A temple member link (memberId) is required — you cannot save a registration without selecting a member.",
       "Only members with Active membership status can be selected. Expired members are excluded from search results.",
       "A single member (family) can have multiple students registered under them.",
+      "Each curriculum year needs its own registration. To add subjects for a student who is not registered for the current year, open Edit Student and click Register for the year.",
       "After every registration, by a parent or by staff, a confirmation with the student ID, courses and fees due is emailed to the member's address.",
     ],
     tips: [
@@ -170,7 +171,7 @@ const SECTIONS: SpecSection[] = [
       { heading: "Parent Contact column", detail: "The Parent Contact column shows two rows per student: M (mother, in pink) with phone and email, and F (father, in blue) with phone and email. If a parent's contact is missing, that row is hidden." },
       { heading: "View payment details", detail: "Click anywhere on a student's Payment cell to open the Payment Details slide-over. It shows a card per enrollment with: Course, Level, Section, Timing, Payment Status badge, Amount Due / Paid / Balance boxes, Payment Method, Receipt #, and Enrollment Date. The footer shows the total Due, Paid, and Balance across all enrollments." },
       { heading: "Edit / record a payment", detail: "Inside the Payment Details slide-over, click 'Edit Payment' on any enrollment card to expand an inline form. You can update: Amount Due, Amount Paid, Payment Status (Paid / Pending / Overdue), Payment Method (Cash / Check / Zelle / Online / Waived), Receipt or Transaction #, and Payment Date. Click 'Save Payment' to commit — the drawer refreshes immediately and the student list updates in the background. Every payment edit is recorded in the audit log." },
-      { heading: "Edit a student", detail: "Click the pencil (✏) icon to open the Edit Student panel. Update personal info, parent contacts, and enrollment course/level/section details." },
+      { heading: "Edit a student", detail: "Click the pencil (✏) icon to open the Edit Student panel. Update personal info, parent contacts, and enrollment course/level/section details. A course payment moves with the student when the level changes, and at least one course must remain. To stop all classes, mark the student inactive." },
       { heading: "Mark active / inactive", detail: "Click the UserX / UserCheck icon on a student row to toggle their active status individually. Inactive students appear dimmed in all views." },
       { heading: "Bulk actions", detail: "Check the box on multiple student rows (or check the header to select all on the current page). Use the bulk action bar that appears to: Mark Active, Mark Inactive, or Delete selected students." },
       { heading: "Export", detail: "Click the Download CSV icon to export all currently-filtered students to a CSV file with all columns including parent contacts." },
@@ -201,7 +202,7 @@ const SECTIONS: SpecSection[] = [
     steps: [
       { heading: "Create a Course", detail: "Go to Course Management. Click Add Course. Enter the course name (e.g. Hindi, Sanskrit, Dharma, Telugu, Gujarati) and save." },
       { heading: "Add Levels", detail: "Under each course, add levels such as Beginner, Intermediate, Advanced, or Level 1, Level 2, etc. Levels represent the progression within a course." },
-      { heading: "Add Sections", detail: "Under each level, add sections — these are the actual class batches (e.g. Section A on Saturdays 10 AM, Section B on Sundays 2 PM). Each section has its own enrolled students and assigned teacher." },
+      { heading: "Add Sections", detail: "Under each level, add sections — these are the actual class batches (e.g. Section A on Saturdays 10 AM, Section B on Sundays 2 PM). Each section has its own enrolled students and assigned teacher. Set its class size with the pencil icon: once all sections of a level are full, the level is closed for registration." },
       { heading: "Edit or Archive", detail: "You can rename courses, levels, and sections at any time. Deleting a section will remove its attendance records, so archive rather than delete when possible." },
     ],
     tips: [
