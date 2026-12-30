@@ -23,6 +23,9 @@ import Members from "./pages/Members";
 import NotesTab from "./components/NotesTab";
 import Help from "./pages/Help";
 import AuditLog from "./pages/AuditLog";
+import Campaigns from "./pages/Campaigns";
+import CampaignEditor from "./pages/CampaignEditor";
+import CampaignResults from "./pages/CampaignResults";
 import AccessDenied from "./components/AccessDenied";
 
 function ProtectedRoute({
@@ -121,6 +124,19 @@ function AdminRoutes() {
         <ProtectedRoute permission="members"><Members /></ProtectedRoute>
       </Route>
 
+      <Route path="/admin/campaigns">
+        <ProtectedRoute permission="campaigns"><Campaigns /></ProtectedRoute>
+      </Route>
+      <Route path="/admin/campaigns/new">
+        <ProtectedRoute permission="campaigns"><CampaignEditor key="new" id={null} /></ProtectedRoute>
+      </Route>
+      <Route path="/admin/campaigns/:id/edit">
+        {({ id }) => <ProtectedRoute permission="campaigns"><CampaignEditor key={id} id={Number(id)} /></ProtectedRoute>}
+      </Route>
+      <Route path="/admin/campaigns/:id/results">
+        {({ id }) => <ProtectedRoute permission="campaigns"><CampaignResults key={id} id={Number(id)} /></ProtectedRoute>}
+      </Route>
+
       <Route path="/admin/roles">
         <ProtectedRoute permission="roles"><UserManagement /></ProtectedRoute>
       </Route>
@@ -137,7 +153,7 @@ function AdminRoutes() {
         {user ? <Redirect to={getDefaultRoute(user.role)} /> : <Redirect to="/admin/login" />}
       </Route>
 
-      <Route path="/admin/:rest*">
+      <Route path="/admin/*">
         {user ? <Redirect to={getDefaultRoute(user.role)} /> : <Redirect to="/admin/login" />}
       </Route>
     </Switch>

@@ -249,6 +249,12 @@ const KB: KBEntry[] = [
       "🔔 Parent Notifications\n\nThe Notifications panel lets admins create and manage notifications sent to parents.\n\n1. Go to Notifications\n2. Click New Notification\n3. Enter recipient, priority (High / Normal / Low), and message\n4. Send\n\nParents can view their notifications through the Parent Portal after verifying their phone number.",
   },
 
+  // ── Campaigns ─────────────────────────────────────────────────────────────
+  {
+    keywords: ["campaign", "survey", "interest survey", "questionnaire", "remind members", "survey results"],
+    response:
+      "📋 Campaigns\n\nEmail members a short survey and see their answers.\n\n1. Open Campaigns and click Create Campaign\n2. Add the questions, write the email and choose who receives it\n3. Launch now, or schedule it for the start date\n4. Open View Results for charts, each member's answers, reminders and the Excel file\n\nMembers answer from the link in their email, without signing in.",
+  },
   // ── Messaging ─────────────────────────────────────────────────────────────
   {
     keywords: ["messaging", "email", "send email", "notify parents", "broadcast", "message center", "mass email"],

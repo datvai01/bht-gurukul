@@ -6,7 +6,7 @@ import {
   LayoutDashboard, Megaphone, Calendar, BookOpen, Users, GraduationCap,
   Package, Settings, LogOut, Menu, X, ChevronRight, FileText, ClipboardList,
   ShieldCheck, UserPlus, Layers, Newspaper, HelpCircle, StickyNote, Shield,
-  KeyRound,
+  KeyRound, ClipboardCheck,
 } from "lucide-react";
 import NaradJiBot from "./components/NaradJiBot";
 import NotesTab from "./components/NotesTab";
@@ -23,6 +23,9 @@ type NavItem = {
   permission: Permission_;
 };
 
+// A page inside a section, such as /admin/campaigns/12/results, still marks its menu item.
+const isAt = (location: string, path: string) => location === path || location.startsWith(`${path}/`);
+
 // One flat list; role permissions still control which pages are visible.
 const ADMIN_NAV_ITEMS: NavItem[] = [
   { label: "Dashboard",            icon: LayoutDashboard, path: "/admin/dashboard",         permission: "dashboard" },
@@ -35,6 +38,7 @@ const ADMIN_NAV_ITEMS: NavItem[] = [
   { label: "Messaging Center",     icon: Newspaper,       path: "/admin/weekly-updates",    permission: "weeklyUpdates" },
   { label: "Course Documents",     icon: FileText,        path: "/admin/documents",         permission: "documents" },
   { label: "Communication Hub",    icon: Megaphone,       path: "/admin/messaging",         permission: "messaging" },
+  { label: "Campaigns",            icon: ClipboardCheck,  path: "/admin/campaigns",         permission: "campaigns" },
   { label: "Calendar",             icon: Calendar,        path: "/admin/calendar",          permission: "calendar" },
   { label: "Inventory",            icon: Package,         path: "/admin/inventory",         permission: "inventory" },
   { label: "User Management",      icon: ShieldCheck,     path: "/admin/roles",             permission: "roles" },
@@ -84,10 +88,10 @@ export default function AdminLayout({ children }: { children: React.ReactNode })
     ...ADMIN_NAV_ITEMS,
     ...TEACHER_NAV_ITEMS,
   ];
-  const currentPage = allItems.find(n => n.path === location)?.label ?? "Admin";
+  const currentPage = allItems.find(n => isAt(location, n.path))?.label ?? "Admin";
 
   function NavLink({ item }: { item: NavItem }) {
-    const active = location === item.path;
+    const active = isAt(location, item.path);
     return (
       <Link
         href={item.path}

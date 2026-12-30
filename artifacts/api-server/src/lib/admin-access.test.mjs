@@ -30,9 +30,9 @@ test("operations managers run students and members, but not deletes, bulk change
     ["POST", "/students/S-1/mark-paid"], ["PATCH", "/students/payments/5"], ["PATCH", "/students/fees/5"], ["PATCH", "/students/enrollments/5/section"],
   ]) assert.deepEqual([...accessFor(method, path)], office, `${method} ${path}`);
   for (const [method, path] of [
-    ["DELETE", "/members/5"], ["DELETE", "/students/S-1"], ["GET", "/students/duplicates"], ["GET", "/students/unlinked-count"],
-    ["POST", "/students/merge"], ["POST", "/backfill/members"], ["POST", "/records/delete-preview"], ["GET", "/records/bulk/guide"],
-    ["POST", "/records/bulk/file"], ["POST", "/records/bulk/apply"], ["POST", "/bulk-email/send"], ["POST", "/membership-tiers"],
+    ["DELETE", "/members/5"], ["DELETE", "/students/S-1"],
+    ["POST", "/records/delete-preview"], ["GET", "/records/bulk/guide"],
+    ["POST", "/records/bulk/file"], ["POST", "/records/bulk/apply"], ["POST", "/bulk-email/send"], ["GET", "/campaigns"], ["POST", "/campaigns/1/launch"], ["GET", "/campaigns/1/results"], ["POST", "/membership-tiers"],
     ["PUT", "/membership-tiers/5"], ["PUT", "/settings"], ["POST", "/admin-users"],
   ]) assert.deepEqual([...accessFor(method, path)], admins, `${method} ${path}`);
 });

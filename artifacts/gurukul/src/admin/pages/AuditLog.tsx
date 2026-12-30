@@ -45,6 +45,7 @@ const MODULES = [
   "Settings Management",
   "Academic Management",
   "Operations",
+  "Campaigns",
 ];
 
 const ACTIONS = ["All", "Add", "Edit", "Delete", "Validate", "Status Change", "Config Update"];
@@ -100,6 +101,7 @@ const MODULE_COLORS: Record<string, string> = {
   "Settings Management":  "#64748b",
   "Academic Management":  "#6366f1",
   "Operations":           "#14b8a6",
+  "Campaigns":            "#c2410c",
 };
 const FALLBACK_COLORS = ["#a855f7","#84cc16","#e11d48","#0284c7","#d97706"];
 function moduleColor(name: string, idx: number) {

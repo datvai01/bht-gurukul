@@ -13,7 +13,8 @@ export type AuditModule =
   | "Settings Management"
   | "Inventory"
   | "Academic Management"
-  | "Operations";
+  | "Operations"
+  | "Campaigns";
 
 export type AuditAction =
   | "Add"

@@ -276,6 +276,23 @@ N filtered results** selects every matching record on every page.
   API `node --test artifacts/api-server/test/bulk-email.integration.mjs` (needs `DATABASE_URL`,
   `TEST_BASE_URL`, `API_LOG_FILE`).
 
+## Campaigns (interest surveys)
+
+Admins create a survey under **Campaigns**, email each member a personal link, and see the results.
+
+- Tables: `campaigns`, `campaign_questions`, `campaign_invitations` (one row per member: link, email status and answers,
+  so there is one response per invitation). Name and email are copied, so results survive a deleted member.
+- Rules without a database are in `lib/campaign-rules.ts`; launching, sending and the schedule in
+  `lib/campaign-delivery.ts`; figures and Excel in `lib/campaign-results.ts`; routes in `routes/admin/campaigns.ts`
+  (admins only) and `routes/surveys.ts` (the member's page `/survey?id=…`, no sign-in; the id travels in the request body).
+- The API checks every minute: scheduled campaigns launch from 8:00 AM temple time on the start date, and active ones close
+  after the end date. The API must therefore keep running (see `DEPLOYMENT.md`).
+- Status: draft → scheduled → active → completed. Questions and email are locked after launch.
+- **Campaign emails are only sent when `NODE_ENV=production`.** Everywhere else they are written to the API log, whatever
+  email settings are saved, and the results page shows an "Open survey (test only)" link for each member.
+- Tests: `node --test artifacts/api-server/src/lib/campaign-rules.test.mjs`, and against a running API
+  `node --test artifacts/api-server/test/campaigns.integration.mjs`.
+
 ## Failure messages
 
 Every failure must say, in plain words, what could not be done, why, and what to do next.

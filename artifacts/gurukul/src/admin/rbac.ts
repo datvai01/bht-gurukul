@@ -25,14 +25,15 @@ export type Permission =
   | "weeklyUpdates"
   | "help"
   | "audit"
-  | "adminTasks";
+  | "adminTasks"
+  | "campaigns";
 
 const ROLE_PERMISSIONS: Record<UserRole, Permission[]> = {
   // Full access — manages all modules, users, and settings
   admin: [
     "dashboard", "announcements", "calendar", "courseManagement",
     "teachers", "students", "members", "inventory", "roles", "settings",
-    "registration", "testimonials", "messaging", "help", "audit", "adminTasks",
+    "registration", "testimonials", "messaging", "help", "audit", "adminTasks", "campaigns",
   ],
 
   // Academic focus — courses, staff, inventory, communications, and classroom tools

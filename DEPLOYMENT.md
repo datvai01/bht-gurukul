@@ -27,6 +27,10 @@ The same email settings are used for **Send Email** on Student and Member Manage
 message per recipient; make sure the SMTP account's sending limits suit your number of families. Sign-in and
 registration codes use the same account, so a mailbox with a small daily limit can stop people signing in.
 
+**Campaigns** email one message per member with the same settings, and need `NODE_ENV=production` to send at all. Turn on
+**Always On** (App Service → Configuration → General settings): scheduled campaigns launch and close by themselves only
+while the API is running, and App Service stops an idle app without it.
+
 Do **not** set `SEED_DEMO_DATA` in production. The `gmail`/`resend` providers use Replit connectors
 and do not work on Azure; use `smtp`.
 

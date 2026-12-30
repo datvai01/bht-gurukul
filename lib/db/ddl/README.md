@@ -9,7 +9,7 @@ from the Drizzle schema in `lib/db/src/schema/`. It contains no table data or cr
 |------|-------------|
 | `schema.sql` | Full database schema — enums, tables, foreign keys, unique constraints and indexes |
 
-## Tables (35)
+## Tables (38)
 
 ### Core Gurukul
 | Table | Purpose |
@@ -52,6 +52,9 @@ from the Drizzle schema in `lib/db/src/schema/`. It contains no table data or cr
 | `parent_notifications` | Notification log for parent-facing communications |
 | `bulk_emails` | "Send Email" from Student / Member Management: one row per send (email audit log) |
 | `bulk_email_recipients` | Per-address delivery status for each send (used to retry failures only) |
+| `campaigns` | Interest surveys emailed to members: dates, email, audience and status |
+| `campaign_questions` | The questions of each campaign, in order |
+| `campaign_invitations` | One row per invited member: personal link, email delivery status and their answers |
 | `email_logs` | Legacy email log (no longer written by the application) |
 | `contacts` | Contact form submissions |
 

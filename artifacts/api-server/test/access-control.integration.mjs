@@ -289,7 +289,7 @@ test("an operations manager looks after students and members under their own nam
     }
     assert.equal((await who[key].call("PATCH", member, { policyAgreed: true })).status, 403, key);
   }
-  for (const [method, path] of [["POST", "/records/delete"], ["POST", "/students/merge"], ["GET", "/students/duplicates"], ["GET", "/records/bulk/guide"], ["POST", "/bulk-email/send"], ["POST", "/membership-tiers"]]) {
+  for (const [method, path] of [["POST", "/records/delete"], ["GET", "/records/bulk/guide"], ["POST", "/bulk-email/send"], ["GET", "/campaigns"], ["POST", "/campaigns/1/launch"], ["GET", "/campaigns/1/results"], ["POST", "/membership-tiers"]]) {
     assert.equal((await call(method, `/api/admin${path}`, method === "GET" ? undefined : {})).status, 403, path);
   }
 });

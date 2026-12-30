@@ -865,6 +865,7 @@ export default function UserManagement() {
                     ["Staff Management",    true,  true,  false, false, false],
                     ["Inventory",           true,  true,  false, false, false],
                     ["Communication Hub",   true,  true,  false, true,  false],
+                    ["Campaigns",           true,  false, false, false, false],
                     ["Calendar",            true,  true,  false, false, false],
                     ["Courses & Classes",   false, true,  false, true,  true ],
                     ["Attendance",          false, true,  false, true,  true ],

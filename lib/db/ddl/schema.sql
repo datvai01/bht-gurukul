@@ -547,6 +547,53 @@ CREATE TABLE "email_settings" (
 	"updated_at" timestamp DEFAULT now() NOT NULL
 );
 
+CREATE TABLE "campaign_invitations" (
+	"id" serial PRIMARY KEY NOT NULL,
+	"campaign_id" integer NOT NULL,
+	"member_id" integer,
+	"member_name" text NOT NULL,
+	"email" text NOT NULL,
+	"token" text NOT NULL,
+	"email_kind" text DEFAULT 'invitation' NOT NULL,
+	"email_status" text DEFAULT 'pending' NOT NULL,
+	"email_error" text,
+	"email_sent_at" timestamp with time zone,
+	"answers" jsonb,
+	"responded_at" timestamp with time zone,
+	"answers_updated_at" timestamp with time zone
+);
+
+CREATE TABLE "campaign_questions" (
+	"id" serial PRIMARY KEY NOT NULL,
+	"campaign_id" integer NOT NULL,
+	"position" integer NOT NULL,
+	"text" text NOT NULL,
+	"type" text NOT NULL,
+	"options" text[] DEFAULT '{}' NOT NULL,
+	"required" boolean DEFAULT false NOT NULL
+);
+
+CREATE TABLE "campaigns" (
+	"id" serial PRIMARY KEY NOT NULL,
+	"name" text NOT NULL,
+	"description" text DEFAULT '' NOT NULL,
+	"start_date" date,
+	"end_date" date,
+	"email_subject" text DEFAULT '' NOT NULL,
+	"email_html" text DEFAULT '' NOT NULL,
+	"audience" text DEFAULT 'all' NOT NULL,
+	"member_ids" integer[] DEFAULT '{}' NOT NULL,
+	"status" text DEFAULT 'draft' NOT NULL,
+	"site_url" text,
+	"created_by_id" integer,
+	"created_by_name" text DEFAULT '' NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"launched_at" timestamp with time zone,
+	"closed_at" timestamp with time zone,
+	"last_reminder_at" timestamp with time zone
+);
+
 ALTER TABLE "admin_message_recipients" ADD CONSTRAINT "admin_message_recipients_message_id_admin_messages_id_fk" FOREIGN KEY ("message_id") REFERENCES "public"."admin_messages"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "admin_message_recipients" ADD CONSTRAINT "admin_message_recipients_student_id_students_id_fk" FOREIGN KEY ("student_id") REFERENCES "public"."students"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "admin_tasks" ADD CONSTRAINT "admin_tasks_assigned_to_id_admin_users_id_fk" FOREIGN KEY ("assigned_to_id") REFERENCES "public"."admin_users"("id") ON DELETE set null ON UPDATE no action;
@@ -583,9 +630,18 @@ ALTER TABLE "weekly_updates" ADD CONSTRAINT "weekly_updates_section_id_course_se
 ALTER TABLE "bulk_email_recipients" ADD CONSTRAINT "bulk_email_recipients_bulk_email_id_bulk_emails_id_fk" FOREIGN KEY ("bulk_email_id") REFERENCES "public"."bulk_emails"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "bulk_emails" ADD CONSTRAINT "bulk_emails_sent_by_admin_id_admin_users_id_fk" FOREIGN KEY ("sent_by_admin_id") REFERENCES "public"."admin_users"("id") ON DELETE set null ON UPDATE no action;
 ALTER TABLE "email_settings" ADD CONSTRAINT "email_settings_updated_by_admin_id_admin_users_id_fk" FOREIGN KEY ("updated_by_admin_id") REFERENCES "public"."admin_users"("id") ON DELETE set null ON UPDATE no action;
+ALTER TABLE "campaign_invitations" ADD CONSTRAINT "campaign_invitations_campaign_id_campaigns_id_fk" FOREIGN KEY ("campaign_id") REFERENCES "public"."campaigns"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "campaign_invitations" ADD CONSTRAINT "campaign_invitations_member_id_members_id_fk" FOREIGN KEY ("member_id") REFERENCES "public"."members"("id") ON DELETE set null ON UPDATE no action;
+ALTER TABLE "campaign_questions" ADD CONSTRAINT "campaign_questions_campaign_id_campaigns_id_fk" FOREIGN KEY ("campaign_id") REFERENCES "public"."campaigns"("id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "campaigns" ADD CONSTRAINT "campaigns_created_by_id_admin_users_id_fk" FOREIGN KEY ("created_by_id") REFERENCES "public"."admin_users"("id") ON DELETE set null ON UPDATE no action;
 CREATE INDEX "admin_message_recipients_message_idx" ON "admin_message_recipients" USING btree ("message_id");
 CREATE INDEX "admin_message_recipients_student_idx" ON "admin_message_recipients" USING btree ("student_id");
 CREATE UNIQUE INDEX "members_phone_normalized_uniq" ON "members" USING btree (regexp_replace(phone, '[^0-9]', '', 'g')) WHERE phone IS NOT NULL AND regexp_replace(phone, '[^0-9]', '', 'g') <> '';
 CREATE UNIQUE INDEX "bulk_email_recipients_email_key" ON "bulk_email_recipients" USING btree ("bulk_email_id","email");
 CREATE INDEX "bulk_email_recipients_status_idx" ON "bulk_email_recipients" USING btree ("bulk_email_id","status");
 CREATE UNIQUE INDEX "bulk_emails_request_id_key" ON "bulk_emails" USING btree ("request_id");
+CREATE UNIQUE INDEX "campaign_invitations_token_key" ON "campaign_invitations" USING btree ("token");
+CREATE UNIQUE INDEX "campaign_invitations_member_key" ON "campaign_invitations" USING btree ("campaign_id","member_id");
+CREATE INDEX "campaign_invitations_email_idx" ON "campaign_invitations" USING btree ("campaign_id","email_status");
+CREATE INDEX "campaign_questions_campaign_idx" ON "campaign_questions" USING btree ("campaign_id","position");
+CREATE INDEX "campaigns_status_idx" ON "campaigns" USING btree ("status");

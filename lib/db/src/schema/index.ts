@@ -21,3 +21,4 @@ export * from "./gurukul";
 export * from "./member-access";
 export * from "./bulk-email";
 export * from "./email-settings";
+export * from "./campaigns";

@@ -105,6 +105,8 @@ const AREAS: readonly (readonly [RegExp, string])[] = [
   [/^\/api\/admin\/teacher-notes/, "Your notes"],
   [/^\/api\/admin\/records\/delete$/, "The records"],
   [/^\/api\/admin\/records/, "The members and students"],
+  [/^\/api\/admin\/campaigns/, "The campaign"],
+  [/^\/api\/surveys/, "Your answers"],
   [/^\/api\/settings/, "The website details"],
   [/^\/api\/payments/, "The payment details"],
 ];

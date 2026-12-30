@@ -11,6 +11,7 @@ import weeklyUpdatesRouter from "./weekly-updates";
 import authRouter from "./auth";
 import adminMessagesRouter from "./admin-messages";
 import paymentsRouter from "./payments";
+import surveysRouter from "./surveys";
 
 const router: IRouter = Router();
 
@@ -26,5 +27,6 @@ router.use("/weekly-updates", weeklyUpdatesRouter);
 router.use("/auth", authRouter);
 router.use("/admin-messages", adminMessagesRouter);
 router.use("/payments", paymentsRouter);
+router.use("/surveys", surveysRouter);
 
 export default router;

@@ -22,6 +22,7 @@ import bulkEmailRouter from "./bulk-email";
 import emailSettingsRouter from "./email-settings";
 import membershipTiersRouter from "./membership-tiers";
 import recordsRouter from "./records";
+import campaignsRouter from "./campaigns";
 
 const router: IRouter = Router();
 
@@ -50,5 +51,6 @@ router.use("/bulk-email", bulkEmailRouter);
 router.use("/email-settings", emailSettingsRouter);
 router.use("/membership-tiers", membershipTiersRouter);
 router.use("/records", recordsRouter);
+router.use("/campaigns", campaignsRouter);
 
 export default router;

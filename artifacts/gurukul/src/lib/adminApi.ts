@@ -1,3 +1,4 @@
+import type { QuestionType, SurveyAnswers, SurveyQuestion } from "./survey";
 import { apiFetch, failureFrom, RequestError } from "@/lib/errors";
 const BASE = "/api/admin";
 const AUTH_KEY = "gurukul_admin_auth_v2";
@@ -398,6 +399,31 @@ export const adminApi = {
     status: (id: number) => request<BulkEmailStatus>("GET", `/bulk-email/${id}`),
     retry: (id: number) => request<BulkEmailStatus>("POST", `/bulk-email/${id}/retry`, {}),
   },
+  // Campaigns: interest surveys emailed to members (admins only).
+  campaigns: {
+    list: () => request<{ campaigns: CampaignRow[]; testMode: boolean }>("GET", "/campaigns"),
+    members: () => request<CampaignMember[]>("GET", "/campaigns/members"),
+    get: (id: number) => request<CampaignDetail>("GET", `/campaigns/${id}`),
+    create: (data: CampaignInput) => request<{ id: number }>("POST", "/campaigns", data),
+    update: (id: number, data: CampaignInput) => request<{ id: number }>("PUT", `/campaigns/${id}`, data),
+    remove: (id: number) => request("DELETE", `/campaigns/${id}`),
+    duplicate: (id: number) => request<{ id: number }>("POST", `/campaigns/${id}/duplicate`, {}),
+    previewEmail: (data: Pick<CampaignInput, "emailSubject" | "emailHtml" | "endDate">) =>
+      request<{ subject: string; html: string }>("POST", "/campaigns/preview-email", data),
+    launchCheck: (id: number) => request<CampaignLaunchCheck>("GET", `/campaigns/${id}/launch`),
+    launch: (id: number, when: "now" | "schedule") => request<{ status: string; invited?: number }>("POST", `/campaigns/${id}/launch`, { when }),
+    unschedule: (id: number) => request("POST", `/campaigns/${id}/unschedule`, {}),
+    remind: (id: number) => request<{ count: number }>("POST", `/campaigns/${id}/remind`, {}),
+    retry: (id: number) => request<{ count: number }>("POST", `/campaigns/${id}/retry`, {}),
+    extend: (id: number, endDate: string) => request("POST", `/campaigns/${id}/extend`, { endDate }),
+    close: (id: number) => request("POST", `/campaigns/${id}/close`, {}),
+    results: (id: number) => request<CampaignResultsData>("GET", `/campaigns/${id}/results`),
+    exportFile: async (id: number): Promise<Blob> => {
+      const res = await apiFetch(`${BASE}/campaigns/${id}/export`);
+      if (!res.ok) throw await refused(res);
+      return res.blob();
+    },
+  },
   // Settings → Email (super admin only). The SMTP password is write-only.
   emailSettings: {
     get: () => request<EmailSettingsView>("GET", "/email-settings"),
@@ -532,4 +558,41 @@ export type BulkEmailStatus = {
   failedCount: number;
   pendingCount: number;
   failures: { email: string; names: string; error: string }[];
+};
+
+export type CampaignStatus = "draft" | "scheduled" | "active" | "completed";
+export type CampaignRow = {
+  id: number; name: string; status: CampaignStatus; startDate: string | null; endDate: string | null;
+  invited: number; responded: number;
+};
+export type CampaignMember = { id: number; name: string; memberCode: string | null; email: string | null };
+export type CampaignInput = {
+  name: string; description: string; startDate: string; endDate: string;
+  emailSubject: string; emailHtml: string; audience: "all" | "selected"; memberIds: number[];
+  questions: Omit<SurveyQuestion, "id">[];
+};
+export type CampaignDetail = Omit<CampaignInput, "startDate" | "endDate" | "questions"> & {
+  id: number; status: CampaignStatus; startDate: string | null; endDate: string | null; questions: SurveyQuestion[];
+};
+export type CampaignLaunchCheck = {
+  problem: string | null; recipients: number; missing: string[]; canSchedule: boolean;
+  startDate: string | null; endDate: string | null; testMode: boolean;
+};
+export type CampaignQuestionResult = {
+  id: number; text: string; type: QuestionType; answered: number;
+  counts: { label: string; count: number; percent: number }[];
+  average: number | null; total: number | null; answers: { member: string; text: string }[];
+};
+export type CampaignResultsData = {
+  campaign: {
+    id: number; name: string; description: string; status: CampaignStatus;
+    startDate: string | null; endDate: string | null; closedAt: string | null; lastReminderAt: string | null;
+  };
+  testMode: boolean; invited: number; responded: number; pending: number; responsePercent: number;
+  emailsWaiting: number; emailsFailed: number;
+  questions: CampaignQuestionResult[];
+  trend: { date: string; responses: number; total: number }[];
+  responses: { id: number; name: string; email: string; respondedAt: string; updatedAt: string; answers: SurveyAnswers }[];
+  // `link` is only sent on a test system, where no email arrives.
+  notResponded: { id: number; name: string; email: string; emailStatus: "pending" | "sending" | "sent" | "failed"; emailError: string | null; link?: string }[];
 };

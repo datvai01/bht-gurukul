@@ -18,6 +18,7 @@ import Policies from "@/pages/Policies";
 import { PageErrorBoundary } from "@/components/PageErrorBoundary";
 import NotFound from "@/pages/not-found";
 import StudentsCorner from "@/pages/StudentsCorner";
+import Survey from "@/pages/Survey";
 import AdminApp from "@/admin/AdminApp";
 import { toast } from "sonner";
 
@@ -49,8 +50,10 @@ function PublicLayout({ children }: { children: React.ReactNode }) {
 function Router() {
   return (
     <Switch>
-      <Route path="/admin/:rest*" component={AdminApp} />
+      <Route path="/admin/*" component={AdminApp} />
       <Route path="/admin" component={AdminApp} />
+      {/* Opened from a campaign email: the questions only, without the website menu */}
+      <Route path="/survey" component={Survey} />
       <Route>
         <PublicLayout>
           <Switch>

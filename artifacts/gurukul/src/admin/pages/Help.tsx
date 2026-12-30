@@ -315,6 +315,27 @@ const SECTIONS: SpecSection[] = [
     tips: ["Test by sending to yourself first.", "Use specific subject lines so parents don't mistake messages for spam."],
   },
   {
+    id: "campaigns",
+    title: "Campaigns",
+    icon: ClipboardList,
+    roles: ["admin"],
+    color: "from-orange-500 to-orange-700",
+    overview:
+      "Campaigns are short surveys emailed to members, for example to ask who is interested in a summer camp. Each member gets their own link, answers without signing in, and can change their answers until the campaign closes.",
+    steps: [
+      { heading: "Create", detail: "Click Create Campaign. Enter the name, dates, questions and email, and choose all members or selected members. Preview shows the survey and the email as members will see them. Save draft keeps it for later." },
+      { heading: "Launch", detail: "Click Launch, check how many members will be invited, and launch now or schedule it for the start date. Scheduled emails go out by themselves from 8:00 AM that day." },
+      { heading: "Follow up", detail: "Open View Results to see the answers and who has not responded. Send Reminder emails only the members who have not responded. Extend moves the end date, and Close ends the campaign early." },
+      { heading: "Results", detail: "Summary shows a chart for every question. Responses shows each member's answers. Export to Excel saves everything in one file." },
+    ],
+    notes: [
+      "The questions and the email cannot be changed after launch. Use Duplicate to start again from a copy.",
+      "A campaign closes by itself at the end of its end date. A closed campaign cannot be opened again, and its results are kept.",
+      "Members without a valid email address cannot be invited. The launch window lists them.",
+    ],
+    tips: ["Keep surveys short. Five or six questions get the most answers."],
+  },
+  {
     id: "roles",
     title: "User Management",
     icon: ShieldCheck,
